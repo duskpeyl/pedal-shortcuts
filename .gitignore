@@ -1,0 +1,8 @@
+# Raw pedal/keyboard captures can contain typed text - keep them local.
+captures/
+# Build outputs and backups
+*.exe
+*.bak
+selftest.txt
+pedal-shortcuts.log
+shortcuts-cache.json

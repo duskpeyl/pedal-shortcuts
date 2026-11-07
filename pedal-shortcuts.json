@@ -1,0 +1,59 @@
+{
+  "_help": "RS-31N: F13 left, F14 middle, F15 right, F16 top. Infinity: F17 left, F18 middle, F19 right. A plain string like \"Ctrl+C\" taps the shortcut (repeating while held if repeatByDefault). {\"keys\": \"Ctrl+V\", \"repeat\": false} taps once. {\"hold\": \"W\"} or {\"hold\": \"Left\"} holds a key or mouse button until the pedal is released. {\"click\": \"Right\"} clicks a mouse button once. After editing, right-click the tray icon > Reload config. Hold the left RS-31N pedal for menuHoldMs to open the pedal menu, which edits this file for you.",
+  "layerSwitch": "F13",
+  "menuHoldMs": 1000,
+  "repeatByDefault": true,
+  "repeatDelayMs": 500,
+  "repeatRateMs": 60,
+  "infinityStateByte": 1,
+  "layers": [
+    {
+      "name": "Typing",
+      "pedals": {
+        "F14": "Ctrl+C",
+        "F15": "Ctrl+V",
+        "F16": "Enter",
+        "F17": "Backspace",
+        "F18": "Ctrl+Z"
+      }
+    },
+    {
+      "name": "Mouse",
+      "pedals": {
+        "F17": { "click": "Right" },
+        "F18": "Space",
+        "F19": { "hold": "Left" }
+      }
+    },
+    {
+      "name": "Drawing",
+      "pedals": {
+        "F14": "Z",
+        "F15": "C",
+        "F16": "Up",
+        "F17": "Left",
+        "F18": "Down",
+        "F19": "Right"
+      }
+    },
+    {
+      "name": "Browser tabs",
+      "pedals": {
+        "F17": "Ctrl+Shift+Tab",
+        "F18": "Space",
+        "F19": "Ctrl+Tab"
+      }
+    },
+    {
+      "name": "WSD",
+      "pedals": {
+        "F14": "E",
+        "F15": "P",
+        "F16": "M",
+        "F17": { "hold": "W" },
+        "F18": { "hold": "S" },
+        "F19": { "hold": "D" }
+      }
+    }
+  ]
+}
