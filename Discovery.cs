@@ -24,6 +24,85 @@ namespace PedalShortcuts
         public string Name;   // friendly name from the file's version info, e.g. "Notepad++"
         public string Maker = "", Version = "";   // company and product version from the same version info (may be empty)
 
+        // Browser tabs. A tab (a browser game or web app) is treated as its own "app", separate from the browser itself.
+        public bool IsPage;               // this AppInfo is a tab, not a program
+        public string PageTitle = "";     // browsers only: the active tab's title (window title without the browser name)
+        public string Site = "";          // tabs only: host from the address bar, e.g. "play2048.co" (read on demand)
+        public string BrowserName = "";   // tabs only: e.g. "Google Chrome"
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder sb, int max);
+
+        static readonly Dictionary<string, string> Browsers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "chrome.exe", "Chrome" }, { "msedge.exe", "Edge" }, { "firefox.exe", "Firefox" },
+            { "brave.exe", "Brave" }, { "opera.exe", "Opera" }, { "vivaldi.exe", "Vivaldi" },
+        };
+        public bool IsBrowser { get { return !IsPage && Exe != null && Browsers.ContainsKey(Exe); } }
+
+        // "(3) 2048 - Google Chrome - Work" -> "2048". "" for the browser's own pages (new tab) or an unknown title.
+        public static string PageTitleFrom(string windowTitle, string browserWord)
+        {
+            string t = new string((windowTitle ?? "").Where(c => !char.IsControl(c) && c != '​' && c != '‎' && c != '‏').ToArray()).Trim();
+            int word = t.LastIndexOf(browserWord, StringComparison.OrdinalIgnoreCase);
+            if (word < 0) return "";
+            int sep = new[] { t.LastIndexOf(" - ", word, StringComparison.Ordinal), t.LastIndexOf(" — ", word, StringComparison.Ordinal),
+                              t.LastIndexOf(" – ", word, StringComparison.Ordinal) }.Max();
+            if (sep <= 0) return "";
+            t = t.Substring(0, sep).Trim();
+            if (t.StartsWith("(")) { int close = t.IndexOf(')'); if (close > 0 && t.Substring(1, close - 1).All(char.IsDigit)) t = t.Substring(close + 1).Trim(); }
+            if (t.Equals("New Tab", StringComparison.OrdinalIgnoreCase) || t.Equals("New tab", StringComparison.Ordinal)) return "";
+            return t.Length > 80 ? t.Substring(0, 80) : t;
+        }
+
+        // "https://www.play2048.co/?x=1" -> "play2048.co";  "chrome://dino/" -> "chrome://dino". "" if it doesn't look like an address.
+        public static string SiteFromAddress(string address)
+        {
+            string a = (address ?? "").Trim();
+            string scheme = "";
+            int s = a.IndexOf("://", StringComparison.Ordinal);
+            if (s > 0) { scheme = a.Substring(0, s).ToLowerInvariant(); a = a.Substring(s + 3); }
+            int end = a.IndexOfAny(new[] { '/', '?', '#' });
+            string host = (end >= 0 ? a.Substring(0, end) : a).ToLowerInvariant();
+            if (host.StartsWith("www.")) host = host.Substring(4);
+            if (host.Length == 0 || host.Length > 80 || host.Any(c => !(char.IsLetterOrDigit(c) || c == '.' || c == '-' || c == ':'))) return "";
+            if (scheme != "" && scheme != "http" && scheme != "https") return scheme + "://" + host;
+            return host.Contains('.') ? host : "";
+        }
+
+        // "Play the Official Tetris Game for Free | Tetris" -> "Play the Official Tetris Game for Free"; "2048 • Play…" -> "2048".
+        // The first part of a page title is usually the game's name; used for the menu, layer name and remembering.
+        public static string ShortTitle(string title)
+        {
+            string t = (title ?? "").Trim();
+            int cut = new[] { " | ", " • ", " — ", " – ", " - ", ": " }.Select(s => t.IndexOf(s, StringComparison.Ordinal))
+                                                                                  .Where(i => i >= 3).DefaultIfEmpty(-1).Min();
+            if (cut > 0) t = t.Substring(0, cut).Trim();
+            return t.Length > 50 ? t.Substring(0, 47) + "..." : t;
+        }
+
+        // The tab in front as its own "app": short name for the menu, full title kept for the search. Remembered by short name.
+        public AppInfo ForPage()
+        {
+            string name = ShortTitle(PageTitle);
+            return new AppInfo { Hwnd = Hwnd, Pid = Pid, IsPage = true, Name = name, PageTitle = PageTitle, Exe = "web:" + name.ToLowerInvariant(), BrowserName = Name };
+        }
+
+        // Reads the site from the browser's address bar (UI Automation, read only). Leaves Site empty if it can't.
+        public void ReadSite()
+        {
+            try
+            {
+                var root = AutomationElement.FromHandle(Hwnd);
+                var bar = root.FindFirst(TreeScope.Descendants, new AndCondition(
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit),
+                    new OrCondition(new PropertyCondition(AutomationElement.NameProperty, "Address and search bar"),
+                                    new PropertyCondition(AutomationElement.NameProperty, "Search with Google or enter address"))));
+                object vp;
+                if (bar != null && bar.TryGetCurrentPattern(ValuePattern.Pattern, out vp)) Site = SiteFromAddress(((ValuePattern)vp).Current.Value);
+            }
+            catch { }
+        }
+
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
         [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
@@ -56,7 +135,14 @@ namespace PedalShortcuts
             }
             catch { }
             if (string.IsNullOrWhiteSpace(name)) name = Path.GetFileNameWithoutExtension(path);
-            return new AppInfo { Hwnd = hwnd, Pid = pid, Exe = Path.GetFileName(path).ToLowerInvariant(), Name = name.Trim(), Maker = maker, Version = version };
+            var app = new AppInfo { Hwnd = hwnd, Pid = pid, Exe = Path.GetFileName(path).ToLowerInvariant(), Name = name.Trim(), Maker = maker, Version = version };
+            if (app.IsBrowser)
+            {
+                var title = new StringBuilder(512);
+                GetWindowTextW(hwnd, title, title.Capacity);
+                app.PageTitle = PageTitleFrom(title.ToString(), Browsers[app.Exe]);
+            }
+            return app;
         }
     }
 
@@ -78,6 +164,7 @@ namespace PedalShortcuts
 
         public static List<FoundShortcut> FromApp(AppInfo app)
         {
+            if (app.IsPage) { app.ReadSite(); return new List<FoundShortcut>(); }   // a tab's controls are only on the web
             var found = new List<FoundShortcut>();
             try { WalkMenu(GetMenu(app.Hwnd), "", 0, found); } catch { }
             try { WalkAutomation(app.Hwnd, found); } catch { }
@@ -140,18 +227,30 @@ namespace PedalShortcuts
         {
             error = null;
             string prompt =
-                "Search the web for the keyboard shortcuts of the Windows application \"" + Clean(app.Name) + "\" (" + AboutApp(app) + "). " +
+                "Search the web for the keyboard " + (app.IsPage ? "controls of \"" : "shortcuts of the Windows application \"") + Clean(app.Name) + "\" (" + AboutApp(app) + "). " +
+                (app.IsPage ? "Include game controls such as arrow keys, WASD, Space and single letters. Leave out the browser's own shortcuts (tabs, address bar, zoom). " : "") +
                 (app.Version.Length > 0 ? "Where shortcuts changed between versions, give the ones for this version. " : "") +
                 "Reply with ONLY a JSON array (no prose, no code fence) of at most 60 objects like {\"name\": \"Save file\", \"keys\": \"Ctrl+S\"}. " +
                 "Pick the most useful shortcuts for everyday use. Use only single key combinations (no sequences like Ctrl+K Ctrl+C). " +
                 "Key names: Ctrl, Shift, Alt, Win, A-Z, 0-9, F1-F24, Enter, Backspace, Tab, Space, Esc, Up, Down, Left, Right, Home, End, " +
                 "PgUp, PgDn, Delete, Insert, and the symbols - = [ ] ; ' , . / \\ `. Keep each name under 40 characters. " +
                 "Prefer the official help page or manual for the current version: search, then open (WebFetch) the best page " +
-                "and copy shortcuts from it. Do not guess shortcuts you did not see on a page.";
+                "and copy shortcuts from it. Do not guess shortcuts you did not see on a page; if the official page lists none, " +
+                "use another reliable page about this same game or app.";
             string raw = RunClaude(prompt, "WebSearch,WebFetch", s, cancel, 150000, out error);
             if (raw == null) return null;
-            try { return ParseClaude(raw); }
+            List<FoundShortcut> found;
+            try { found = ParseClaude(raw); }
             catch (Exception ex) { error = "Could not read Claude's answer: " + ex.Message; return null; }
+            // An empty answer usually means the official page showed no key list (e.g. tetris.com): try once more, wider.
+            if (found.Count == 0 && !cancel.IsCancellationRequested)
+            {
+                string again = RunClaude(prompt + " A first search found nothing usable, so this time also read other reliable pages " +
+                                         "(guides, wikis, FAQs) about this same game or app.", "WebSearch,WebFetch", s, cancel, 150000, out error);
+                if (again != null) { try { found = ParseClaude(again); } catch { } }
+                error = null;
+            }
+            return found;
         }
 
         // Claude's text is treated purely as data: only name/keys pairs that parse as real key combinations are kept.
@@ -226,7 +325,11 @@ namespace PedalShortcuts
         {
             var list = found.Take(150).ToList();
             var sb = new StringBuilder();
-            sb.Append("Choose foot-pedal shortcuts for the Windows app \"" + Clean(app.Name) + "\". The user has tendonitis and controls the PC with foot pedals only. ");
+            sb.Append((app.IsPage ? "Choose foot-pedal controls for the browser game or web app \"" : "Choose foot-pedal shortcuts for the Windows app \"")
+                      + Clean(app.Name) + "\". The user has tendonitis and controls the PC with foot pedals only. ");
+            if (app.IsPage)
+                sb.Append("If this is a game, put movement and the main action (for example jump or fire) on the main pedals; " +
+                          "movement keys will be held down for as long as the pedal is pressed. ");
             sb.Append("Pick at most one shortcut for each pedal below, using ONLY numbers from the numbered list. Leave a pedal out if nothing fits. ");
             sb.Append("Pedals: rs_middle and rs_right (main pedals of a 4-pedal footswitch), rs_top (its small top pedal), ");
             sb.Append("inf_left, inf_middle and inf_right (a 3-pedal footswitch). ");
@@ -280,6 +383,9 @@ namespace PedalShortcuts
         // "executable code.exe, made by Microsoft Corporation, version 1.144.1": helps find the right manual for the right version.
         public static string AboutApp(AppInfo app)
         {
+            if (app.IsPage)
+                return "a browser game or web app open in " + Clean(First(app.BrowserName, 40)) + (app.Site.Length > 0 ? ", at " + Clean(app.Site) : "")
+                       + (app.PageTitle.Length > 0 && app.PageTitle != app.Name ? ", page title \"" + Clean(First(app.PageTitle, 80)) + "\"" : "");
             string about = "executable " + Clean(app.Exe);
             if (!string.IsNullOrWhiteSpace(app.Maker)) about += ", made by " + Clean(First(app.Maker, 60));
             if (!string.IsNullOrWhiteSpace(app.Version)) about += ", version " + Clean(First(app.Version, 40));

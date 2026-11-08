@@ -1001,6 +1001,24 @@ namespace PedalShortcuts
                 var c4 = Config.Load(tmp);
                 bool v1, v2;
                 check("web search uses Haiku 5.5 by default", new Config().Claude.Model == "claude-haiku-5-5");
+                check("browser tab title: browser name, profile and unread count removed",
+                      AppInfo.PageTitleFrom("(3) 2048 - Google Chrome", "Chrome") == "2048"
+                      && AppInfo.PageTitleFrom("Snake Game - Play Online - Google Chrome - Work", "Chrome") == "Snake Game - Play Online"
+                      && AppInfo.PageTitleFrom("Tetris — Mozilla Firefox", "Firefox") == "Tetris"
+                      && AppInfo.PageTitleFrom("Google Chrome", "Chrome") == "" && AppInfo.PageTitleFrom("New Tab - Google Chrome", "Chrome") == "");
+                check("browser tab short name: first part of the title",
+                      AppInfo.ShortTitle("2048 • Play the Free Online Game") == "2048" && AppInfo.ShortTitle("Snake") == "Snake"
+                      && AppInfo.ShortTitle("Dinosaur Game — Chrome Dino T-Rex Run Online") == "Dinosaur Game"
+                      && AppInfo.ShortTitle("Play the Official Tetris Game for Free | Tetris") == "Play the Official Tetris Game for Free");
+                check("browser tab site read from the address",
+                      AppInfo.SiteFromAddress("https://www.play2048.co/?x=1") == "play2048.co" && AppInfo.SiteFromAddress("tetris.com/play-tetris") == "tetris.com"
+                      && AppInfo.SiteFromAddress("chrome://dino/") == "chrome://dino" && AppInfo.SiteFromAddress("search words here") == "");
+                check("browser games: arrows and WASD held while pressed, other keys once",
+                      ConfigDoc.GameModeFor("Up") == ConfigDoc.Mode.Hold && ConfigDoc.GameModeFor("d") == ConfigDoc.Mode.Hold
+                      && ConfigDoc.GameModeFor("Space") == ConfigDoc.Mode.Once && ConfigDoc.GameModeFor("Ctrl+W") == ConfigDoc.Mode.Once);
+                check("browser tab search names the page, browser and site, not a program",
+                      ShortcutFinder.AboutApp(new AppInfo { IsPage = true, Name = "2048", BrowserName = "Google Chrome", Site = "play2048.co" })
+                          == "a browser game or web app open in Google Chrome, at play2048.co");
                 check("web search names the app's maker and version, and copes without them",
                       ShortcutFinder.AboutApp(new AppInfo { Exe = "code.exe", Maker = "Microsoft Corporation", Version = "1.144.1" })
                           == "executable code.exe, made by Microsoft Corporation, version 1.144.1"
@@ -1075,7 +1093,11 @@ namespace PedalShortcuts
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 string error;
                 Func<int, string> opt = i => st + i < args.Length && !args[st + i].StartsWith("--") ? args[st + i] : "";
-                var testApp = new AppInfo { Name = args[st + 1], Exe = args[st + 2], Maker = opt(4), Version = opt(5) };
+                // An exe argument of "web:<site>" tests a browser tab, e.g. --search-test "2048" web:play2048.co out.txt
+                var testApp = args[st + 2].StartsWith("web:")
+                    ? new AppInfo { IsPage = true, Name = AppInfo.ShortTitle(args[st + 1]), PageTitle = args[st + 1], Exe = "web:" + AppInfo.ShortTitle(args[st + 1]).ToLowerInvariant(),
+                                    Site = args[st + 2].Substring(4), BrowserName = "Google Chrome" }
+                    : new AppInfo { Name = args[st + 1], Exe = args[st + 2], Maker = opt(4), Version = opt(5) };
                 var found = ShortcutFinder.FromClaude(testApp, cfg.Claude, CancellationToken.None, out error);
                 using (var w = new StreamWriter(Path.GetFullPath(args[st + 3])))
                 {
@@ -1094,6 +1116,27 @@ namespace PedalShortcuts
                     }
                 }
                 return found == null ? 1 : 0;
+            }
+
+            // Diagnostics: PedalShortcuts.exe --tab-test 5 out.txt  (after 5 s, writes what the menu would see for the window in front)
+            int tt = Array.IndexOf(args, "--tab-test");
+            if (tt >= 0 && tt + 2 < args.Length)
+            {
+                Thread.Sleep(int.Parse(args[tt + 1]) * 1000);
+                var front = AppInfo.Foreground();
+                using (var w = new StreamWriter(Path.GetFullPath(args[tt + 2])))
+                {
+                    if (front == null) { w.WriteLine("no window in front"); return 1; }
+                    w.WriteLine("program: " + front.Name + " (" + front.Exe + "), browser: " + front.IsBrowser);
+                    w.WriteLine("tab title: " + front.PageTitle);
+                    if (front.IsBrowser && front.PageTitle.Length > 0)
+                    {
+                        var tab = front.ForPage(); tab.ReadSite();
+                        w.WriteLine("tab as app: " + tab.Name + "  key " + tab.Exe + "  site " + tab.Site);
+                        w.WriteLine("search sends: " + ShortcutFinder.AboutApp(tab));
+                    }
+                }
+                return 0;
             }
 
             if (args.Contains("--selftest"))

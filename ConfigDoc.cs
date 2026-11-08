@@ -105,6 +105,14 @@ namespace PedalShortcuts
             return onlyCtrlShift && repeating.Contains(key) ? Mode.Repeat : Mode.Once;
         }
 
+        // In a browser game, movement keys (arrows, WASD) are held down while the pedal is pressed; everything else is sent once.
+        public static Mode GameModeFor(string keys)
+        {
+            if (string.IsNullOrEmpty(keys) || RiskNote(keys) != null) return Mode.Once;
+            var held = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Up", "Down", "Left", "Right", "W", "A", "S", "D" };
+            return held.Contains(keys) ? Mode.Hold : Mode.Once;
+        }
+
         public static object MakeKeys(string keys, Mode mode)
         {
             switch (mode)

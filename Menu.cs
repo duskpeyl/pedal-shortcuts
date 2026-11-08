@@ -390,8 +390,15 @@ namespace PedalShortcuts
         readonly Action<int> _apply;          // save doc, reload config, keep this layer index
         readonly Action<string> _toast, _log;
         readonly System.Windows.Forms.Timer _tick = new System.Windows.Forms.Timer { Interval = 1000 };
-        AppInfo _app;
-        List<FoundShortcut> _found;           // shortcuts found for _app this session
+        AppInfo _window;                      // the program in front when the menu opened
+        AppInfo _app;                         // what "Find shortcuts" is about: _window, or the browser tab in it
+        List<FoundShortcut> _found;           // shortcuts found for _app
+
+        void Target(AppInfo a) { _app = a; _found = a == null ? null : _cache.Get(a.Exe); }
+
+        string FoundEarlier(AppInfo a) { var f = _cache.Get(a.Exe); return f != null ? f.Count + " found earlier" : ""; }
+
+        ConfigDoc.Mode ModeFor(AppInfo a, string keys) { return a != null && a.IsPage ? ConfigDoc.GameModeFor(keys) : ConfigDoc.DefaultModeFor(keys); }
         CancellationTokenSource _claudeCancel;
 
         public MenuController(Engine engine, ConfigDoc doc, ShortcutCache cache, Func<ShortcutFinder.ClaudeSettings> claude,
@@ -417,8 +424,8 @@ namespace PedalShortcuts
 
         public void Open()
         {
-            _app = AppInfo.Foreground();
-            _found = _app == null ? null : _cache.Get(_app.Exe);
+            _window = AppInfo.Foreground();
+            Target(_window);
             try { _doc.Reload(); } catch (Exception ex) { _toast("Config error: " + ex.Message); }
             string now = null;
             try { now = _doc.Snapshot(); } catch { }
@@ -541,7 +548,7 @@ namespace PedalShortcuts
         void Assign(int vk, string keys, MenuPage returnTo)
         {
             string risk = ConfigDoc.RiskNote(keys);
-            if (risk == null) { Bind(vk, keys, ConfigDoc.DefaultModeFor(keys)); PopTo(returnTo); return; }
+            if (risk == null) { Bind(vk, keys, ModeFor(_app, keys)); PopTo(returnTo); return; }
             var page = Simple("Put " + keys + " on a pedal?", () => new List<MenuItem>
             {
                 new MenuItem("No, don't", GoBack),
@@ -567,7 +574,12 @@ namespace PedalShortcuts
                 {
                     var items = new List<MenuItem>();
                     if (_history.Count > 0) items.Add(new MenuItem("Undo: " + _history[_history.Count - 1].Item1, () => UndoTo(_history.Count - 1)));
-                    if (_app != null) items.Add(new MenuItem("Find shortcuts for " + _app.Name, () => Push(FindPage())) { Detail = _found != null ? _found.Count + " found earlier" : "" });
+                    if (_window != null) items.Add(new MenuItem("Find shortcuts for " + _window.Name, () => { Target(_window); Push(FindPage()); }) { Detail = FoundEarlier(_window) });
+                    if (_window != null && _window.IsBrowser && _window.PageTitle.Length > 0)
+                    {
+                        var tab = _window.ForPage();   // a browser game or web app, kept apart from the browser itself
+                        items.Add(new MenuItem("Find shortcuts for this tab: " + tab.Name, () => { Target(tab); Push(FindPage()); }) { Detail = FoundEarlier(tab) });
+                    }
                     items.Add(new MenuItem("Change what the pedals do", () => Push(LayerPage())) { Detail = "layer: " + _doc.LayerName(Layer) });
                     items.Add(new MenuItem("Add a new layer", () => Push(AddLayerPage())));
                     items.Add(new MenuItem("Switch to another layer…", () => Push(GoToLayerPage())));
@@ -687,7 +699,8 @@ namespace PedalShortcuts
         void Bind(int vk, string keys, ConfigDoc.Mode mode)
         {
             _doc.SetAction(Layer, vk, ConfigDoc.MakeKeys(keys, mode));
-            Save(Layer, KeyNames.PedalName(vk) + " now does " + keys + (mode == ConfigDoc.Mode.Repeat ? ", repeating while held" : "")
+            Save(Layer, KeyNames.PedalName(vk) + " now does " + keys
+                        + (mode == ConfigDoc.Mode.Repeat ? ", repeating while held" : mode == ConfigDoc.Mode.Hold ? ", held down while pressed" : "")
                         + "  (layer: " + _doc.LayerName(Layer) + ")");
         }
 
@@ -907,7 +920,7 @@ namespace PedalShortcuts
 
             if (_found == null)
             {
-                page.Status = "Reading " + app.Name + "'s own menus…";
+                page.Status = app.IsPage ? "Reading the tab's address…" : "Reading " + app.Name + "'s own menus…";
                 searching = true;
                 new Thread(() =>
                 {
@@ -917,7 +930,9 @@ namespace PedalShortcuts
                         searching = false;
                         _found = fromApp;
                         if (fromApp.Count > 0) _cache.Put(app, fromApp);
-                        page.Status = "Found " + fromApp.Count + " shortcuts in " + app.Name + "'s own menus.";
+                        page.Status = app.IsPage
+                            ? "Browser tab" + (app.Site.Length > 0 ? " at " + app.Site : "") + ". A tab's keyboard controls can only be found on the web."
+                            : "Found " + fromApp.Count + " shortcuts in " + app.Name + "'s own menus.";
                         page.Refresh(); _win.Invalidate();
                         if (fromApp.Count < 15 && Top == page)   // the app lists few: the web may know more
                         {
@@ -926,8 +941,11 @@ namespace PedalShortcuts
                             else if (answer == null)
                             {
                                 asking = true;
-                                page.Status = "Only " + fromApp.Count + " found in " + app.Name + "'s own menus. Ask Claude to search the web for more? "
-                                            + "(30–90 s. Your answer is remembered for " + app.Name + ".)";
+                                page.Status = app.IsPage
+                                    ? "Ask Claude to search the web for the keyboard controls of \"" + app.Name + "\"? It sends this tab's title"
+                                      + (app.Site.Length > 0 ? " and site" : "") + ". (30–90 s. Your answer is remembered for this tab.)"
+                                    : "Only " + fromApp.Count + " found in " + app.Name + "'s own menus. Ask Claude to search the web for more? "
+                                      + "(30–90 s. Your answer is remembered for " + app.Name + ".)";
                                 page.Index = 0; page.Refresh(); _win.Invalidate();
                             }
                             else page.Status += " Web search is off for " + app.Name + ".";
@@ -1013,7 +1031,7 @@ namespace PedalShortcuts
             string unique = _doc.UniqueLayerName(app.Name);
             int index = _doc.AddLayer(unique, Layer);
             foreach (var kv in rec.Pedals)
-                _doc.SetAction(index, kv.Key, ConfigDoc.MakeKeys(kv.Value.Keys, ConfigDoc.DefaultModeFor(kv.Value.Keys)));
+                _doc.SetAction(index, kv.Key, ConfigDoc.MakeKeys(kv.Value.Keys, ModeFor(app, kv.Value.Keys)));
             Save(index, "Added layer " + (index + 1) + ": " + unique + " (recommended)");
             PopTo(_stack[0]);
             Push(LayerPage());
