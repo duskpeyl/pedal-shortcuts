@@ -319,7 +319,7 @@ namespace PedalShortcuts
     // While the menu is open every pedal press goes to the menu instead of sending shortcuts.
     class Engine : IDisposable
     {
-        enum EvType { Down, Up, RepeatTick, HoldTick, NextLayer, SetLayer, Reload, ReleaseAll, Stop }
+        enum EvType { Down, Up, RepeatTick, HoldTick, NextLayer, SetLayer, Reload, ReleaseAll, ReleaseStuck, Stop }
         struct Ev { public EvType Type; public int Vk; public int Generation; public object Payload; public ManualResetEventSlim Done; }
 
         class Held
@@ -456,8 +456,20 @@ namespace PedalShortcuts
                 case EvType.Stop:
                     ReleaseAll();
                     break;
+                case EvType.ReleaseStuck:
+                    ReleaseAll();
+                    // Only keys Windows reports as down get a key-up, so a stray Alt/Win release can't open a menu.
+                    var stuck = new ushort[] { 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C }   // L/R Shift, Ctrl, Alt, Win
+                        .Where(k => (GetAsyncKeyState(k) & 0x8000) != 0).ToList();
+                    if (stuck.Count > 0) { _out.KeysUp(stuck); Log("released stuck keys: " + string.Join(",", stuck.Select(k => KeyNames.VkName(k)))); }
+                    break;
             }
         }
+
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vKey);
+
+        // Menu "Release stuck keys": lets go of anything a pedal holds plus any Ctrl/Shift/Alt/Win Windows thinks is down.
+        public void ReleaseStuckKeys() { _queue.Add(new Ev { Type = EvType.ReleaseStuck }); }
 
         void RaiseMenuPedal(int vk) { var m = MenuPedal; if (m != null) m(vk); }
 
@@ -966,6 +978,19 @@ namespace PedalShortcuts
                 check("new shortcuts: arrows, Backspace, Ctrl+Left, volume repeat while held",
                       new[] { "Down", "Backspace", "Ctrl+Left", "Shift+Right", "VolumeUp", "PgDn" }.All(s => ConfigDoc.DefaultModeFor(s) == ConfigDoc.Mode.Repeat)
                       && ConfigDoc.DefaultModeFor("Alt+Left") == ConfigDoc.Mode.Once);
+                check("risky shortcuts are flagged (Alt+F4, Ctrl+W, Win+L, Shift+Delete) and never repeat",
+                      new[] { "Alt+F4", "Ctrl+W", "Win+L", "Shift+Delete" }.All(s => ConfigDoc.RiskNote(s) != null && ConfigDoc.DefaultModeFor(s) == ConfigDoc.Mode.Once)
+                      && ConfigDoc.RiskNote("Ctrl+C") == null && ConfigDoc.RiskNote("Delete") == null);
+                // Undo: a snapshot taken before a change puts the file back exactly, deleted layer included.
+                string beforeUndo = doc.Snapshot();
+                int layersBefore = doc.LayerCount;
+                doc.DeleteLayer(0); doc.SetAction(0, 0x7D, "Alt+Tab"); doc.Save();
+                doc.Restore(beforeUndo); doc.Save();
+                check("undo restores the file exactly (deleted layer comes back)",
+                      doc.Snapshot() == beforeUndo && Config.Load(tmp).Layers.Count == layersBefore);
+                bool badRestore = false;
+                try { doc.Restore("{\"layers\": []}"); } catch (Exception) { badRestore = true; }
+                check("undo refuses a broken copy and keeps the current file", badRestore && doc.Snapshot() == beforeUndo);
                 // Blend colours must stay readable on any photo: white, black, blue, gold, and a two-tone image.
                 var tones = new[] { Color.White, Color.Black, Color.FromArgb(30, 50, 170), Color.FromArgb(230, 190, 90), Color.FromArgb(120, 200, 120) };
                 bool readable = true;

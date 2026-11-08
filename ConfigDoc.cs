@@ -97,7 +97,7 @@ namespace PedalShortcuts
         // so holding a pedal set to Enter, Ctrl+W or Alt+F4 can never send it again and again.
         public static Mode DefaultModeFor(string keys)
         {
-            if (string.IsNullOrEmpty(keys)) return Mode.Once;
+            if (string.IsNullOrEmpty(keys) || RiskNote(keys) != null) return Mode.Once;
             var parts = keys.Split('+');
             string key = parts[parts.Length - 1];
             bool onlyCtrlShift = parts.Take(parts.Length - 1).All(m => m == "Ctrl" || m == "Shift");
@@ -137,6 +137,28 @@ namespace PedalShortcuts
             if (!names.Contains(wanted)) return wanted;
             for (int n = 2; ; n++) if (!names.Contains(wanted + " " + n)) return wanted + " " + n;
         }
+
+        // Undo support: the whole file as text, and putting such a copy back (checked like a normal load).
+        public string Snapshot() { return Json.Pretty(_root); }
+        public void Restore(string text)
+        {
+            Config.Parse(text);
+            _root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(text);
+        }
+
+        // Shortcuts that close, lock or delete things. The menu asks before putting one on a pedal and never repeats it.
+        static readonly Dictionary<string, string> Risky = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "Alt+F4", "closes the window in front" },
+            { "Ctrl+W", "closes the tab or window in front" },
+            { "Ctrl+Shift+W", "closes the whole window in many apps" },
+            { "Ctrl+Q", "quits the app in many programs" },
+            { "Ctrl+Shift+Q", "quits the app in many programs" },
+            { "Win+L", "locks the computer" },
+            { "Win+D", "hides every window (shows the desktop)" },
+            { "Shift+Delete", "deletes files permanently, skipping the Recycle Bin" },
+        };
+        public static string RiskNote(string keys) { string n; return keys != null && Risky.TryGetValue(keys, out n) ? n : null; }
 
         public void Save()
         {

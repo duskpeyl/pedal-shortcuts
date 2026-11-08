@@ -27,6 +27,8 @@ namespace PedalShortcuts
         public Action OnLeave;           // cleanup when the page is closed
         public string Status;            // optional line under the title (progress, results)
         public bool IsRoot;              // first page: the left pedal closes the menu instead of going back
+        public bool NoBackRow;           // pages that already end in their own "No" / "Cancel" row
+        public Action BackRow;           // set by the controller: adds a "Back" row at the end (a way out for 3-pedal users)
         public List<MenuItem> Items = new List<MenuItem>();
         public int Index, Scroll;
 
@@ -34,6 +36,7 @@ namespace PedalShortcuts
         {
             if (Build == null) return;
             Items = Build();
+            if (BackRow != null) Items.Add(new MenuItem("Back", BackRow));
             if (Index >= Items.Count) Index = Math.Max(0, Items.Count - 1);
         }
     }
@@ -137,9 +140,12 @@ namespace PedalShortcuts
                     {
                         Title = () => "Pedal menu", IsRoot = true,
                         Status = "A layer is one set of pedal jobs. Tap the RS-31N left pedal to switch to the next layer.",
-                        Items = new List<MenuItem> { S("Find shortcuts for Claude", "7 found earlier"), S("Change what the pedals do", "layer: Typing"),
+                        Items = new List<MenuItem> { S("Undo: 4-pedal middle (RS-31N) now does Ctrl+Z  (layer: Typing)", null),
+                                                     S("Find shortcuts for Claude", "7 found earlier"), S("Change what the pedals do", "layer: Typing"),
                                                      S("Add a new layer", null), S("Switch to another layer…", null), S("Menu background…", "Museum shop"),
-                                                     S("Close menu", null) }
+                                                     S("Recent changes…", "1 to undo"), S("Release stuck keys", "if Ctrl or Shift seems held"),
+                                                     S("Close menu", null) },
+                        Index = 1
                     };
                 else
                     win.PreviewPage = new MenuPage
@@ -394,8 +400,13 @@ namespace PedalShortcuts
             _app = AppInfo.Foreground();
             _found = _app == null ? null : _cache.Get(_app.Exe);
             try { _doc.Reload(); } catch (Exception ex) { _toast("Config error: " + ex.Message); }
+            string now = null;
+            try { now = _doc.Snapshot(); } catch { }
+            if (now != _lastSaved) _history.Clear();   // the file was changed outside the menu: old undo steps no longer fit
+            _lastSaved = now;
             _stack.Clear();
             Push(RootPage());
+            if (_history.Count > 0) Top.Index = 1;     // start on the first real item, so a quick select never undoes by accident
             _win.Place();
             ApplyBackground();
             _win.Show();
@@ -430,7 +441,11 @@ namespace PedalShortcuts
             if (IsOpen) _win.Invalidate();
         }
 
-        void Push(MenuPage p) { p.Refresh(); _stack.Add(p); _win.Invalidate(); }
+        void Push(MenuPage p)
+        {
+            if (!p.IsRoot && !p.NoBackRow) p.BackRow = GoBack;
+            p.Refresh(); _stack.Add(p); _win.Invalidate();
+        }
 
         void Pop()
         {
@@ -449,12 +464,72 @@ namespace PedalShortcuts
 
         void RefreshAll() { foreach (var p in _stack) p.Refresh(); _win.Invalidate(); }
 
-        // Saves the edited config and reloads it into the engine.
+        // Saves the edited config and reloads it into the engine. The version before the change is kept for undo.
         void Save(int keepLayer, string message)
         {
-            try { _apply(keepLayer); ApplyBackground(); _toast(message); _log("menu: " + message); }
+            try
+            {
+                string before = _lastSaved;
+                _apply(keepLayer); ApplyBackground();
+                if (before != null)
+                {
+                    _history.Add(Tuple.Create(message, before));
+                    if (_history.Count > MaxUndo) _history.RemoveAt(0);
+                }
+                _lastSaved = _doc.Snapshot();
+                _toast(message + "   (undo: first page)"); _log("menu: " + message);
+            }
             catch (Exception ex) { _toast("Not saved: " + ex.Message); _doc.Reload(); }
             RefreshAll();
+        }
+
+        // ---------------- undo
+
+        const int MaxUndo = 10;
+        readonly List<Tuple<string, string>> _history = new List<Tuple<string, string>>();   // (what changed, file before it)
+        string _lastSaved;
+
+        // Puts the file back to how it was before change i, which also undoes every later change.
+        void UndoTo(int i)
+        {
+            var entry = _history[i];
+            try
+            {
+                _doc.Restore(entry.Item2);
+                _apply(Math.Min(_engine.LayerIndex, _doc.LayerCount - 1)); ApplyBackground();
+                _lastSaved = _doc.Snapshot();
+                int undone = _history.Count - i;
+                _history.RemoveRange(i, undone);
+                string msg = undone == 1 ? "Undone: " + entry.Item1 : "Undid " + undone + " changes";
+                _toast(msg); _log("menu: " + msg);
+            }
+            catch (Exception ex) { _toast("Could not undo: " + ex.Message); _doc.Reload(); }
+            PopTo(_stack[0]);
+            Top.Index = 0;
+        }
+
+        MenuPage RecentChangesPage()
+        {
+            var page = Simple("Recent changes", () => Enumerable.Range(0, _history.Count).Reverse().Select(i =>
+                new MenuItem(_history[i].Item1, () => UndoTo(i)) { Detail = i == _history.Count - 1 ? "latest" : "" }).ToList());
+            page.Status = "Newest first. Selecting a change undoes it and every change above it.";
+            return page;
+        }
+
+        // ---------------- putting keys on a pedal (with a check for shortcuts that close, lock or delete)
+
+        void Assign(int vk, string keys, MenuPage returnTo)
+        {
+            string risk = ConfigDoc.RiskNote(keys);
+            if (risk == null) { Bind(vk, keys, ConfigDoc.DefaultModeFor(keys)); PopTo(returnTo); return; }
+            var page = Simple("Put " + keys + " on a pedal?", () => new List<MenuItem>
+            {
+                new MenuItem("No, don't", GoBack),
+                new MenuItem("Yes, put it on " + KeyNames.PedalName(vk), () => { Bind(vk, keys, ConfigDoc.Mode.Once); PopTo(returnTo); }),
+            });
+            page.Status = keys + " " + risk + ". It will be sent once per press, never repeated.";
+            page.NoBackRow = true;
+            Push(page);
         }
 
         static MenuPage Simple(string title, Func<List<MenuItem>> build) { return new MenuPage { Title = () => title, Build = build }; }
@@ -471,11 +546,15 @@ namespace PedalShortcuts
                 Build = () =>
                 {
                     var items = new List<MenuItem>();
+                    if (_history.Count > 0) items.Add(new MenuItem("Undo: " + _history[_history.Count - 1].Item1, () => UndoTo(_history.Count - 1)));
                     if (_app != null) items.Add(new MenuItem("Find shortcuts for " + _app.Name, () => Push(FindPage())) { Detail = _found != null ? _found.Count + " found earlier" : "" });
                     items.Add(new MenuItem("Change what the pedals do", () => Push(LayerPage())) { Detail = "layer: " + _doc.LayerName(Layer) });
                     items.Add(new MenuItem("Add a new layer", () => Push(AddLayerPage())));
                     items.Add(new MenuItem("Switch to another layer…", () => Push(GoToLayerPage())));
                     items.Add(new MenuItem("Menu background…", () => Push(BackgroundPage())) { Detail = BackgroundName() });
+                    if (_history.Count > 0) items.Add(new MenuItem("Recent changes…", () => Push(RecentChangesPage())) { Detail = _history.Count + " to undo" });
+                    items.Add(new MenuItem("Release stuck keys", () => { _engine.ReleaseStuckKeys(); _toast("Released Ctrl, Shift, Alt and Win"); })
+                              { Detail = "if Ctrl or Shift seems held" });
                     items.Add(new MenuItem("Close menu", Close));
                     return items;
                 }
@@ -543,14 +622,16 @@ namespace PedalShortcuts
                     PopTo(_stack[0]);
                 }),
             });
-            page.Status = "This can't be undone from the menu.";
+            page.Status = "You can undo this afterwards from the first page.";
+            page.NoBackRow = true;
             return page;
         }
 
         // What one pedal does on the current layer.
         MenuPage PedalPage(int vk)
         {
-            return new MenuPage
+            MenuPage self = null;
+            return self = new MenuPage
             {
                 Title = () => KeyNames.PedalName(vk) + ": " + ConfigDoc.Describe(_doc.GetAction(Layer, vk)),
                 Build = () =>
@@ -560,7 +641,7 @@ namespace PedalShortcuts
                     string keys = ConfigDoc.KeysOf(current);
                     // A newly picked shortcut gets the safe default for its keys (repeat only for moving/deleting);
                     // the repeat choices below can change it afterwards.
-                    Action<string> bind = k => { Bind(vk, k, ConfigDoc.DefaultModeFor(k)); };
+                    Action<string> bind = k => Assign(vk, k, self);   // saves (or asks first) and comes back here
                     var items = new List<MenuItem>
                     {
                         new MenuItem("Common shortcuts…", () => Push(CatalogPage(bind))),
@@ -568,10 +649,12 @@ namespace PedalShortcuts
                         new MenuItem("Mouse buttons…", () => Push(MousePage(vk))),
                     };
                     if (_found != null && _found.Count > 0)
-                        items.Insert(0, new MenuItem("Shortcuts found for " + _app.Name + "…", () => Push(FoundListPage(f => { bind(f.Keys); GoBack(); }))) { Detail = _found.Count.ToString() });
+                        items.Insert(0, new MenuItem("Shortcuts found for " + _app.Name + "…", () => Push(FoundListPage(f => bind(f.Keys)))) { Detail = _found.Count.ToString() });
                     if (keys != null)
                     {
-                        items.Add(new MenuItem((mode == ConfigDoc.Mode.Repeat ? "● " : "○ ") + "Repeat while held", () => Bind(vk, keys, ConfigDoc.Mode.Repeat)));
+                        bool risky = ConfigDoc.RiskNote(keys) != null;
+                        items.Add(new MenuItem((mode == ConfigDoc.Mode.Repeat ? "● " : "○ ") + "Repeat while held", () => Bind(vk, keys, ConfigDoc.Mode.Repeat))
+                                  { Enabled = !risky, Detail = risky ? "not for " + keys : null });
                         items.Add(new MenuItem((mode == ConfigDoc.Mode.Once ? "● " : "○ ") + "Send once per press", () => Bind(vk, keys, ConfigDoc.Mode.Once)));
                         items.Add(new MenuItem((mode == ConfigDoc.Mode.Hold ? "● " : "○ ") + "Hold down until pedal released", () => Bind(vk, keys, ConfigDoc.Mode.Hold)));
                     }
@@ -669,7 +752,7 @@ namespace PedalShortcuts
         {
             return Simple("Common shortcuts", () => Catalog.Groups.Select(g =>
                 new MenuItem(g.Key, () => Push(Simple(g.Key, () => g.Value.Select(s =>
-                    new MenuItem(s.Item1, () => { pick(s.Item2); PopTo(_stack[_stack.Count - 3]); }) { Detail = s.Item2 }).ToList())))
+                    new MenuItem(s.Item1, () => pick(s.Item2)) { Detail = s.Item2 }).ToList())))
                 { Detail = g.Value.Count.ToString() }).ToList());
         }
 
@@ -694,7 +777,7 @@ namespace PedalShortcuts
                     items.Add(new MenuItem("Key…", () => Push(Simple("Choose the key", () => Catalog.KeyGroups.Select(g =>
                         new MenuItem(g.Key, () => Push(Simple(g.Key, () => g.Value.Select(k =>
                             new MenuItem(k, () => { key = k; PopTo(page); }) ).ToList())))).ToList()))) { Detail = key ?? "(none)" });
-                    items.Add(new MenuItem("Use " + (key == null ? "…" : combo()), () => { pick(combo()); GoBack(); }) { Enabled = key != null });
+                    items.Add(new MenuItem("Use " + (key == null ? "…" : combo()), () => pick(combo())) { Enabled = key != null });
                     return items;
                 }
             };
@@ -805,12 +888,12 @@ namespace PedalShortcuts
                 {
                     var items = AssignablePedals.Select(vk => new MenuItem(KeyNames.PedalName(vk), () =>
                     {
-                        Bind(vk, f.Keys, ConfigDoc.DefaultModeFor(f.Keys));
-                        GoBack();
+                        Assign(vk, f.Keys, _stack[_stack.Count - 2]);   // back to the shortcut list afterwards
                     }) { Detail = "now: " + ConfigDoc.Describe(_doc.GetAction(Layer, vk)) }).ToList();
                     items.Add(new MenuItem("Cancel (change nothing)", GoBack));
                     return items;
                 },
+                NoBackRow = true,
             };
         }
     }
