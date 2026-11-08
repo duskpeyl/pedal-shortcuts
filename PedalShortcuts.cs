@@ -169,6 +169,8 @@ namespace PedalShortcuts
         public string MenuBackground = ""; // photo file name in the "backgrounds" folder, or "" for plain
         public double MenuBackgroundDim = 0.6;   // 0 = photo at full strength, 0.9 = almost hidden behind the dark tint
         public string MenuStyle = "dark";        // "dark" = white text on the darkened photo, "blend" = light card coloured from the photo
+        // Remembered answers to "search the web for this app's shortcuts?", by program file (e.g. "claude.exe").
+        public Dictionary<string, bool> WebSearch = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         public ShortcutFinder.ClaudeSettings Claude = new ShortcutFinder.ClaudeSettings
         { Distro = "Ubuntu-Recovered", User = "dusk_peyl", Command = "/home/dusk_peyl/.local/bin/claude", Model = "haiku" };
         public List<Layer> Layers = new List<Layer>();
@@ -193,6 +195,8 @@ namespace PedalShortcuts
                 cfg.MenuStyle = (Convert.ToString(root["menuStyle"]) ?? "dark").Trim().ToLowerInvariant();
                 if (cfg.MenuStyle != "dark" && cfg.MenuStyle != "blend") throw new FormatException("menuStyle must be \"dark\" or \"blend\"");
             }
+            var web = root.ContainsKey("webSearch") ? root["webSearch"] as Dictionary<string, object> : null;
+            if (web != null) foreach (var kv in web) cfg.WebSearch[kv.Key] = Convert.ToBoolean(kv.Value);
             var claude = root.ContainsKey("claude") ? root["claude"] as Dictionary<string, object> : null;
             if (claude != null)
             {
@@ -991,6 +995,12 @@ namespace PedalShortcuts
                 bool badRestore = false;
                 try { doc.Restore("{\"layers\": []}"); } catch (Exception) { badRestore = true; }
                 check("undo refuses a broken copy and keeps the current file", badRestore && doc.Snapshot() == beforeUndo);
+                doc.SetSetting("webSearch", new Dictionary<string, object> { { "claude.exe", true }, { "notepad.exe", false } }); doc.Save();
+                var c4 = Config.Load(tmp);
+                bool v1, v2;
+                check("web search answers remembered per app (any letter case)",
+                      c4.WebSearch.TryGetValue("Claude.EXE", out v1) && v1 && c4.WebSearch.TryGetValue("notepad.exe", out v2) && !v2
+                      && !c4.WebSearch.ContainsKey("excel.exe") && new Config().WebSearch.Count == 0);
                 // Blend colours must stay readable on any photo: white, black, blue, gold, and a two-tone image.
                 var tones = new[] { Color.White, Color.Black, Color.FromArgb(30, 50, 170), Color.FromArgb(230, 190, 90), Color.FromArgb(120, 200, 120) };
                 bool readable = true;

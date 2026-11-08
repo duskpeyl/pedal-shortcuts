@@ -135,6 +135,15 @@ namespace PedalShortcuts
                         Items = new List<MenuItem> { P(0x7D, "Ctrl+C"), P(0x7E, "Ctrl+V"), P(0x7F, "Enter"), P(0x80, "Backspace"),
                                                      P(0x81, "Ctrl+Z"), P(0x82, "(empty)"), new MenuItem("Cancel (change nothing)", null) }
                     };
+                else if (page == "ask")
+                    win.PreviewPage = new MenuPage
+                    {
+                        Title = () => "Shortcuts for Notepad",
+                        Status = "Only 6 found in Notepad's own menus. Ask Claude to search the web for more? (20–60 s. Your answer is remembered for Notepad.)",
+                        Items = new List<MenuItem> { S("Yes, search now (and always for Notepad)", null), S("No, not for Notepad", null),
+                                                     S("New tab", "Ctrl+N"), S("Open…", "Ctrl+O"), S("Save", "Ctrl+S"), S("Find", "Ctrl+F"),
+                                                     S("Back", null) }
+                    };
                 else if (page == "root")
                     win.PreviewPage = new MenuPage
                     {
@@ -792,11 +801,27 @@ namespace PedalShortcuts
 
         // ---------------- finding shortcuts for the app in front
 
+        // Remembered "search the web for this app?" answers, kept in the config as "webSearch": { "app.exe": true }.
+        bool? WebSearchAnswer(AppInfo app)
+        {
+            bool v; return _engine.Config.WebSearch.TryGetValue(app.Exe, out v) ? v : (bool?)null;
+        }
+
+        void RememberWebSearch(AppInfo app, bool yes)
+        {
+            var old = _doc.GetSetting("webSearch") as Dictionary<string, object>;
+            var map = new Dictionary<string, object>();
+            if (old != null) foreach (var kv in old) if (!string.Equals(kv.Key, app.Exe, StringComparison.OrdinalIgnoreCase)) map[kv.Key] = kv.Value;
+            map[app.Exe.ToLowerInvariant()] = yes;
+            _doc.SetSetting("webSearch", map);
+            Save(Layer, "Automatic web search for " + app.Name + ": " + (yes ? "on" : "off"));
+        }
+
         MenuPage FindPage()
         {
             var app = _app;
             MenuPage page = null;
-            bool searching = false;
+            bool searching = false, asking = false;
             DateTime started = DateTime.MinValue;
             Action<bool> runClaude = null;
 
@@ -809,8 +834,21 @@ namespace PedalShortcuts
                 Build = () =>
                 {
                     var items = new List<MenuItem>();
-                    if (!searching) items.Add(new MenuItem(_found != null && _found.Any(f => f.Source == "Claude") ? "Search again with Claude" : "Search the web with Claude", () => runClaude(true)));
+                    if (asking)
+                    {
+                        items.Add(new MenuItem("Yes, search now (and always for " + app.Name + ")", () => { asking = false; RememberWebSearch(app, true); runClaude(false); }));
+                        items.Add(new MenuItem("No, not for " + app.Name, () =>
+                        {
+                            asking = false; RememberWebSearch(app, false);
+                            page.Status = "Web search is off for " + app.Name + ". You can still search from this page any time.";
+                            page.Refresh(); _win.Invalidate();
+                        }));
+                    }
+                    else if (!searching) items.Add(new MenuItem(_found != null && _found.Any(f => f.Source == "Claude") ? "Search again with Claude" : "Search the web with Claude", () => runClaude(true)));
                     if (_found != null) items.AddRange(_found.Select(row));
+                    var answer = WebSearchAnswer(app);
+                    if (!asking && answer != null)
+                        items.Add(new MenuItem("Automatic web search for " + app.Name, () => RememberWebSearch(app, answer != true)) { Detail = answer == true ? "on" : "off" });
                     return items;
                 },
                 OnLeave = () => { if (_claudeCancel != null) _claudeCancel.Cancel(); },
@@ -868,7 +906,19 @@ namespace PedalShortcuts
                         if (fromApp.Count > 0) _cache.Put(app, fromApp);
                         page.Status = "Found " + fromApp.Count + " shortcuts in " + app.Name + "'s own menus.";
                         page.Refresh(); _win.Invalidate();
-                        if (fromApp.Count < 15 && Top == page) runClaude(false);   // app lists few: ask Claude automatically
+                        if (fromApp.Count < 15 && Top == page)   // the app lists few: the web may know more
+                        {
+                            var answer = WebSearchAnswer(app);
+                            if (answer == true) runClaude(false);
+                            else if (answer == null)
+                            {
+                                asking = true;
+                                page.Status = "Only " + fromApp.Count + " found in " + app.Name + "'s own menus. Ask Claude to search the web for more? "
+                                            + "(20–60 s. Your answer is remembered for " + app.Name + ".)";
+                                page.Index = 0; page.Refresh(); _win.Invalidate();
+                            }
+                            else page.Status += " Web search is off for " + app.Name + ".";
+                        }
                     }));
                 }) { IsBackground = true }.Start();
             }
