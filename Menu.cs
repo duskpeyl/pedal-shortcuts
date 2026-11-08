@@ -24,10 +24,9 @@ namespace PedalShortcuts
     {
         public Func<string> Title;
         public Func<List<MenuItem>> Build;
-        public Action<int> OnPedal;      // set for "press the pedal you want" pages
         public Action OnLeave;           // cleanup when the page is closed
         public string Status;            // optional line under the title (progress, results)
-        public string Hint;              // replaces the footer while capturing a pedal
+        public bool IsRoot;              // first page: the left pedal closes the menu instead of going back
         public List<MenuItem> Items = new List<MenuItem>();
         public int Index, Scroll;
 
@@ -125,22 +124,31 @@ namespace PedalShortcuts
                 win.ClientSize = new Size(960, 765);
                 win.PreviewCrumb = "Layer 1: Typing    ·    App in front: Claude";
                 Func<string, string, MenuItem> S = (t, k) => new MenuItem(t, null) { Detail = k };
+                Func<int, string, MenuItem> P = (vk, k) => new MenuItem(KeyNames.PedalName(vk), null) { Detail = "now: " + k };
                 if (page == "assign")
                     win.PreviewPage = new MenuPage
                     {
-                        Title = () => "Open settings  (Ctrl+,)", Status = "Press the pedal you want this on, for layer 1: Typing.",
-                        OnPedal = p => { }, Hint = "Press any pedal except the left one to put the shortcut there.   Left = cancel.",
-                        Items = new List<MenuItem> { S("RS-31N middle", "Ctrl+C"), S("RS-31N right", "Ctrl+V"), S("RS-31N top", "Enter"),
-                                                     S("Infinity left", "Backspace"), S("Infinity middle", "Ctrl+Z"), S("Infinity right", "(empty)") }
+                        Title = () => "Open settings  (Ctrl+,)", Status = "Which pedal should do this? Move to it and select. Layer 1: Typing.",
+                        Items = new List<MenuItem> { P(0x7D, "Ctrl+C"), P(0x7E, "Ctrl+V"), P(0x7F, "Enter"), P(0x80, "Backspace"),
+                                                     P(0x81, "Ctrl+Z"), P(0x82, "(empty)"), new MenuItem("Cancel (change nothing)", null) }
+                    };
+                else if (page == "root")
+                    win.PreviewPage = new MenuPage
+                    {
+                        Title = () => "Pedal menu", IsRoot = true,
+                        Status = "A layer is one set of pedal jobs. Tap the RS-31N left pedal to switch to the next layer.",
+                        Items = new List<MenuItem> { S("Find shortcuts for Claude", "7 found earlier"), S("Change what the pedals do", "layer: Typing"),
+                                                     S("Add a new layer", null), S("Switch to another layer…", null), S("Menu background…", "Museum shop"),
+                                                     S("Close menu", null) }
                     };
                 else
                     win.PreviewPage = new MenuPage
                     {
-                        Title = () => "Shortcuts for Claude", Status = "Found 7 shortcuts with Claude (suggestions: check they work in your version). Total 7.",
-                        Items = new List<MenuItem> { new MenuItem("Search again with Claude", null), S("Open settings  ·  Claude", "Ctrl+,"),
-                                                     S("New chat  ·  Claude", "Ctrl+Shift+O"), S("Send message  ·  Claude", "Enter"),
-                                                     S("New line in message  ·  Claude", "Shift+Enter"), S("Minimize window  ·  Claude", "Ctrl+M"),
-                                                     S("Close window  ·  Claude", "Ctrl+W"), S("Quit app  ·  Claude", "Alt+F4") }
+                        Title = () => "Shortcuts for Claude", Status = "Found 7 on the web (marked \"web\": check they work in your version). Pick one to put it on a pedal.",
+                        Items = new List<MenuItem> { new MenuItem("Search again with Claude", null), S("Open settings  ·  web", "Ctrl+,"),
+                                                     S("New chat  ·  web", "Ctrl+Shift+O"), S("Send message  ·  web", "Enter"),
+                                                     S("New line in message  ·  web", "Shift+Enter"), S("Minimize window  ·  web", "Ctrl+M"),
+                                                     S("Close window  ·  web", "Ctrl+W"), S("Quit app  ·  web", "Alt+F4") }
                     };
                 win.SetBackground(photo, dim, blend);
                 using (var bmp = new Bitmap(win.ClientSize.Width, win.ClientSize.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
@@ -302,7 +310,9 @@ namespace PedalShortcuts
             }
             y += 6;
 
-            string footer = page.Hint ?? "RS-31N:   middle ▼    top ▲    right = select    left = back\nInfinity:   left ▲    middle = select    right ▼";
+            string footer = (page.IsRoot
+                ? "4-pedal (RS-31N):   middle = down    top = up    right = select    left = close menu\n3-pedal (Infinity):   left = up    middle = select    right = down"
+                : "4-pedal (RS-31N):   middle = down    top = up    right = select    left = back\n3-pedal (Infinity):   left = up    middle = select    right = down    (back: RS-31N left)");
             int footerH = TextRenderer.MeasureText(footer, _small, new Size(w, 0), TextFormatFlags.WordBreak).Height + 24, rowH = 48;
             int rows = Math.Max(1, (bottom - y - footerH - 28) / rowH);
             if (page.Index < page.Scroll) page.Scroll = page.Index;
@@ -312,7 +322,7 @@ namespace PedalShortcuts
             {
                 var it = page.Items[i];
                 var r = new Rectangle(pad - 10, y, w + 20, rowH - 4);
-                bool selected = i == page.Index && page.OnPedal == null;
+                bool selected = i == page.Index;
                 if (selected && _pal != null)
                 {
                     g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
@@ -333,7 +343,7 @@ namespace PedalShortcuts
             if (page.Scroll + rows < page.Items.Count) DrawLabel(g, "▼ more (" + (page.Items.Count - page.Scroll - rows) + ")", _small, new Rectangle(pad, y, w, 24), DimC, flags | TextFormatFlags.Right);
 
             using (var p = new Pen(_pal != null ? Color.FromArgb(110, _pal.Accent) : Color.FromArgb(60, 60, 70))) g.DrawLine(p, pad, bottom - footerH, pad + w, bottom - footerH);
-            DrawLabel(g, footer, _small, new Rectangle(pad, bottom - footerH + 8, w, footerH - 12), page.Hint != null ? AccentC : DimC,
+            DrawLabel(g, footer, _small, new Rectangle(pad, bottom - footerH + 8, w, footerH - 12), DimC,
                                   TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
         }
     }
@@ -407,7 +417,6 @@ namespace PedalShortcuts
             var page = Top;
             if (page == null) { Close(); return; }
             if (vk == Back) { GoBack(); return; }
-            if (page.OnPedal != null) { page.OnPedal(vk); return; }
             if (page.Items.Count == 0) return;
             switch (vk)
             {
@@ -457,13 +466,15 @@ namespace PedalShortcuts
             return new MenuPage
             {
                 Title = () => "Pedal menu",
+                IsRoot = true,
+                Status = "A layer is one set of pedal jobs. Tap the RS-31N left pedal to switch to the next layer.",
                 Build = () =>
                 {
                     var items = new List<MenuItem>();
-                    if (_app != null) items.Add(new MenuItem("Find shortcuts for " + _app.Name, () => Push(FindPage())) { Detail = _found != null ? _found.Count + " saved" : "" });
-                    items.Add(new MenuItem("Edit this layer", () => Push(LayerPage())) { Detail = _doc.LayerName(Layer) });
+                    if (_app != null) items.Add(new MenuItem("Find shortcuts for " + _app.Name, () => Push(FindPage())) { Detail = _found != null ? _found.Count + " found earlier" : "" });
+                    items.Add(new MenuItem("Change what the pedals do", () => Push(LayerPage())) { Detail = "layer: " + _doc.LayerName(Layer) });
                     items.Add(new MenuItem("Add a new layer", () => Push(AddLayerPage())));
-                    items.Add(new MenuItem("Go to layer…", () => Push(GoToLayerPage())));
+                    items.Add(new MenuItem("Switch to another layer…", () => Push(GoToLayerPage())));
                     items.Add(new MenuItem("Menu background…", () => Push(BackgroundPage())) { Detail = BackgroundName() });
                     items.Add(new MenuItem("Close menu", Close));
                     return items;
@@ -473,7 +484,7 @@ namespace PedalShortcuts
 
         MenuPage GoToLayerPage()
         {
-            return Simple("Go to layer", () => Enumerable.Range(0, _doc.LayerCount).Select(i =>
+            return Simple("Switch to another layer", () => Enumerable.Range(0, _doc.LayerCount).Select(i =>
                 new MenuItem((i + 1) + ". " + _doc.LayerName(i), () => { _engine.SetLayer(i); Thread.Sleep(30); RefreshAll(); GoBack(); })
                 { Detail = i == Layer ? "current" : "" }).ToList());
         }
@@ -521,7 +532,7 @@ namespace PedalShortcuts
 
         MenuPage ConfirmDeletePage()
         {
-            return Simple("Delete layer \"" + _doc.LayerName(Layer) + "\"?", () => new List<MenuItem>
+            var page = Simple("Delete layer \"" + _doc.LayerName(Layer) + "\"?", () => new List<MenuItem>
             {
                 new MenuItem("No, keep it", GoBack),
                 new MenuItem("Yes, delete it", () =>
@@ -532,6 +543,8 @@ namespace PedalShortcuts
                     PopTo(_stack[0]);
                 }),
             });
+            page.Status = "This can't be undone from the menu.";
+            return page;
         }
 
         // What one pedal does on the current layer.
@@ -545,11 +558,13 @@ namespace PedalShortcuts
                     var current = _doc.GetAction(Layer, vk);
                     var mode = ConfigDoc.ModeOf(current);
                     string keys = ConfigDoc.KeysOf(current);
-                    Action<string> bind = k => { Bind(vk, k, mode == ConfigDoc.Mode.NotKeys ? ConfigDoc.Mode.Repeat : mode); };
+                    // A newly picked shortcut gets the safe default for its keys (repeat only for moving/deleting);
+                    // the repeat choices below can change it afterwards.
+                    Action<string> bind = k => { Bind(vk, k, ConfigDoc.DefaultModeFor(k)); };
                     var items = new List<MenuItem>
                     {
                         new MenuItem("Common shortcuts…", () => Push(CatalogPage(bind))),
-                        new MenuItem("Build a key combination…", () => Push(ComboPage(bind))),
+                        new MenuItem("Make my own key combination…", () => Push(ComboPage(bind))),
                         new MenuItem("Mouse buttons…", () => Push(MousePage(vk))),
                     };
                     if (_found != null && _found.Count > 0)
@@ -569,7 +584,8 @@ namespace PedalShortcuts
         void Bind(int vk, string keys, ConfigDoc.Mode mode)
         {
             _doc.SetAction(Layer, vk, ConfigDoc.MakeKeys(keys, mode));
-            Save(Layer, keys + " on " + KeyNames.PedalName(vk) + " (" + _doc.LayerName(Layer) + ")");
+            Save(Layer, KeyNames.PedalName(vk) + " now does " + keys + (mode == ConfigDoc.Mode.Repeat ? ", repeating while held" : "")
+                        + "  (layer: " + _doc.LayerName(Layer) + ")");
         }
 
         MenuPage MousePage(int vk)
@@ -630,7 +646,7 @@ namespace PedalShortcuts
                                                () => SetBackgroundSetting("menuBackground", name, "Menu background: " + System.IO.Path.GetFileNameWithoutExtension(name))));
                     }
                     double dim = _engine.Config.MenuBackgroundDim;
-                    items.Add(new MenuItem("Photo brighter", () => SetBackgroundSetting("menuBackgroundDim", Math.Round(Math.Max(0.3, dim - 0.1), 2), "Photo brighter")) { Detail = "tint " + (int)Math.Round(dim * 100) + "%", Enabled = current != "" });
+                    items.Add(new MenuItem("Photo brighter", () => SetBackgroundSetting("menuBackgroundDim", Math.Round(Math.Max(0.3, dim - 0.1), 2), "Photo brighter")) { Detail = "darkness " + (int)Math.Round(dim * 100) + "%", Enabled = current != "" });
                     items.Add(new MenuItem("Photo darker", () => SetBackgroundSetting("menuBackgroundDim", Math.Round(Math.Min(0.9, dim + 0.1), 2), "Photo darker")) { Enabled = current != "" });
                     bool blend = _engine.Config.MenuStyle == "blend";
                     items.Add(new MenuItem("Menu style", () => SetBackgroundSetting("menuStyle", blend ? "dark" : "blend",
@@ -666,7 +682,7 @@ namespace PedalShortcuts
             MenuPage page = null;
             page = new MenuPage
             {
-                Title = () => "Build a key combination" + (combo().Length > 0 ? ": " + combo() : ""),
+                Title = () => "Make my own key combination" + (combo().Length > 0 ? ": " + combo() : ""),
                 Build = () =>
                 {
                     var items = new List<MenuItem>();
@@ -723,13 +739,14 @@ namespace PedalShortcuts
                 _claudeCancel = new CancellationTokenSource();
                 var token = _claudeCancel.Token;
                 var settings = _claude();
-                page.Status = "Asking Claude to search the web for " + app.Name + " shortcuts… (usually 20–60 s, left pedal cancels)";
+                page.Status = (force ? "" : "Only " + (_found == null ? 0 : _found.Count) + " found in " + app.Name + "'s own menus, so ")
+                            + "Asking Claude to search the web for " + app.Name + " shortcuts… (usually 20–60 s, RS-31N left cancels)";
                 page.Refresh();
                 var timer = new System.Windows.Forms.Timer { Interval = 1000 };
                 timer.Tick += delegate
                 {
                     if (!searching) { timer.Dispose(); return; }
-                    page.Status = "Asking Claude to search the web for " + app.Name + " shortcuts… " + (int)(DateTime.Now - started).TotalSeconds + " s (left pedal cancels)";
+                    page.Status = "Asking Claude to search the web for " + app.Name + " shortcuts… " + (int)(DateTime.Now - started).TotalSeconds + " s (RS-31N left cancels)";
                 };
                 timer.Start();
                 new Thread(() =>
@@ -740,13 +757,13 @@ namespace PedalShortcuts
                     {
                         searching = false;
                         if (token.IsCancellationRequested) return;
-                        if (result == null) { page.Status = error; _log("claude lookup failed: " + error); }
+                        if (result == null) { page.Status = "Web search failed: " + error; _log("claude lookup failed: " + error); }
                         else
                         {
                             var fromApp = (_found ?? new List<FoundShortcut>()).Where(f => f.Source == "app");
                             _found = ShortcutFinder.Dedupe(fromApp.Concat(result));
                             _cache.Put(app, _found);
-                            page.Status = "Found " + result.Count + " shortcuts on the web via Claude (marked \"web\": suggestions, check they work in your version). Total " + _found.Count + ".";
+                            page.Status = "Found " + result.Count + " on the web (marked \"web\": check they work in your version). Pick one to put it on a pedal.";
                             _log("claude found " + result.Count + " for " + app.Exe);
                         }
                         page.Refresh(); _win.Invalidate();
@@ -772,28 +789,29 @@ namespace PedalShortcuts
                     }));
                 }) { IsBackground = true }.Start();
             }
-            else page.Status = _found.Count + " shortcuts saved from an earlier search. Pick one to put it on a pedal.";
+            else page.Status = _found.Count + " shortcuts found earlier. Pick one to put it on a pedal.";
             return page;
         }
 
-        // "Press the pedal you want" after choosing a found shortcut.
+        // Choose which pedal gets a found shortcut. A normal list (move, then select), so pressing a pedal
+        // to look around never overwrites anything.
         MenuPage AssignPage(FoundShortcut f)
         {
-            MenuPage page = null;
-            page = new MenuPage
+            return new MenuPage
             {
                 Title = () => f.Name + "  (" + f.Keys + ")",
-                Status = "Press the pedal you want this on, for layer " + (Layer + 1) + ": " + _doc.LayerName(Layer) + ".",
-                Hint = "Press any pedal except the left one to put the shortcut there.   Left = cancel.",
-                Build = () => AssignablePedals.Select(vk => new MenuItem(KeyNames.PedalName(vk), null) { Detail = ConfigDoc.Describe(_doc.GetAction(Layer, vk)) }).ToList(),
-                OnPedal = vk =>
+                Status = "Which pedal should do this? Move to it and select. Layer " + (Layer + 1) + ": " + _doc.LayerName(Layer) + ".",
+                Build = () =>
                 {
-                    if (!AssignablePedals.Contains(vk)) return;
-                    Bind(vk, f.Keys, ConfigDoc.Mode.Repeat);
-                    GoBack();
+                    var items = AssignablePedals.Select(vk => new MenuItem(KeyNames.PedalName(vk), () =>
+                    {
+                        Bind(vk, f.Keys, ConfigDoc.DefaultModeFor(f.Keys));
+                        GoBack();
+                    }) { Detail = "now: " + ConfigDoc.Describe(_doc.GetAction(Layer, vk)) }).ToList();
+                    items.Add(new MenuItem("Cancel (change nothing)", GoBack));
+                    return items;
                 },
             };
-            return page;
         }
     }
 

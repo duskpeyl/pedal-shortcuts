@@ -93,6 +93,18 @@ namespace PedalShortcuts
             return null;
         }
 
+        // Safe default when a shortcut is first put on a pedal: only moving and deleting keys repeat while held,
+        // so holding a pedal set to Enter, Ctrl+W or Alt+F4 can never send it again and again.
+        public static Mode DefaultModeFor(string keys)
+        {
+            if (string.IsNullOrEmpty(keys)) return Mode.Once;
+            var parts = keys.Split('+');
+            string key = parts[parts.Length - 1];
+            bool onlyCtrlShift = parts.Take(parts.Length - 1).All(m => m == "Ctrl" || m == "Shift");
+            var repeating = new HashSet<string> { "Up", "Down", "Left", "Right", "PgUp", "PgDn", "Backspace", "Delete", "VolumeUp", "VolumeDown" };
+            return onlyCtrlShift && repeating.Contains(key) ? Mode.Repeat : Mode.Once;
+        }
+
         public static object MakeKeys(string keys, Mode mode)
         {
             switch (mode)

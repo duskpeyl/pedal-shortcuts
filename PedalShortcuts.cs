@@ -64,8 +64,8 @@ namespace PedalShortcuts
 
         static readonly Dictionary<int, string> Pedals = new Dictionary<int, string>
         {
-            {0x7C,"RS-31N left"},{0x7D,"RS-31N middle"},{0x7E,"RS-31N right"},{0x7F,"RS-31N top"},
-            {0x80,"Infinity left"},{0x81,"Infinity middle"},{0x82,"Infinity right"},
+            {0x7C,"4-pedal left (RS-31N)"},{0x7D,"4-pedal middle (RS-31N)"},{0x7E,"4-pedal right (RS-31N)"},{0x7F,"4-pedal top (RS-31N)"},
+            {0x80,"3-pedal left (Infinity)"},{0x81,"3-pedal middle (Infinity)"},{0x82,"3-pedal right (Infinity)"},
         };
 
         public static string PedalName(int vk) { string n; return Pedals.TryGetValue(vk, out n) ? n : VkName(vk); }
@@ -961,6 +961,11 @@ namespace PedalShortcuts
                 bool badStyle = false;
                 try { Config.Parse("{\"menuStyle\": \"neon\", \"layers\": [{\"name\": \"A\", \"pedals\": {}}]}"); } catch (FormatException) { badStyle = true; }
                 check("unknown menu style rejected", badStyle);
+                check("new shortcuts: Enter, Ctrl+W, Alt+F4, Ctrl+C send once per press",
+                      new[] { "Enter", "Ctrl+W", "Alt+F4", "Ctrl+C", "Ctrl+Shift+O" }.All(s => ConfigDoc.DefaultModeFor(s) == ConfigDoc.Mode.Once));
+                check("new shortcuts: arrows, Backspace, Ctrl+Left, volume repeat while held",
+                      new[] { "Down", "Backspace", "Ctrl+Left", "Shift+Right", "VolumeUp", "PgDn" }.All(s => ConfigDoc.DefaultModeFor(s) == ConfigDoc.Mode.Repeat)
+                      && ConfigDoc.DefaultModeFor("Alt+Left") == ConfigDoc.Mode.Once);
                 // Blend colours must stay readable on any photo: white, black, blue, gold, and a two-tone image.
                 var tones = new[] { Color.White, Color.Black, Color.FromArgb(30, 50, 170), Color.FromArgb(230, 190, 90), Color.FromArgb(120, 200, 120) };
                 bool readable = true;
