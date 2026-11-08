@@ -128,12 +128,23 @@ namespace PedalShortcuts
                 win.PreviewCrumb = "Layer 1: Typing    ·    App in front: Claude";
                 Func<string, string, MenuItem> S = (t, k) => new MenuItem(t, null) { Detail = k };
                 Func<int, string, MenuItem> P = (vk, k) => new MenuItem(KeyNames.PedalName(vk), null) { Detail = "now: " + k };
+                Func<int, string, MenuItem> R = (vk, k) => new MenuItem(KeyNames.PedalName(vk), null) { Detail = k };
                 if (page == "assign")
                     win.PreviewPage = new MenuPage
                     {
                         Title = () => "Open settings  (Ctrl+,)", Status = "Which pedal should do this? Move to it and select. Layer 1: Typing.",
                         Items = new List<MenuItem> { P(0x7D, "Ctrl+C"), P(0x7E, "Ctrl+V"), P(0x7F, "Enter"), P(0x80, "Backspace"),
                                                      P(0x81, "Ctrl+Z"), P(0x82, "(empty)"), new MenuItem("Cancel (change nothing)", null) }
+                    };
+                else if (page == "recommend")
+                    win.PreviewPage = new MenuPage
+                    {
+                        Title = () => "Recommended layer for WavePad",
+                        Status = "Playback and recording are used most, so they go on the main pedals.  Select a pedal to change it. Nothing is saved until you create the layer.",
+                        Items = new List<MenuItem> { S("Create layer \"WavePad\" with these", null),
+                                                     R(0x7D, "Play / stop  F9"), R(0x7E, "Record  F5"), R(0x7F, "Save file  Ctrl+S"),
+                                                     R(0x80, "Rewind  F7"), R(0x81, "Undo  Ctrl+Z"), R(0x82, "Fast forward  F8"),
+                                                     S("Cancel (create nothing)", null) }
                     };
                 else if (page == "ask")
                     win.PreviewPage = new MenuPage
@@ -845,6 +856,8 @@ namespace PedalShortcuts
                         }));
                     }
                     else if (!searching) items.Add(new MenuItem(_found != null && _found.Any(f => f.Source == "Claude") ? "Search again with Claude" : "Search the web with Claude", () => runClaude(true)));
+                    if (!searching && !asking && _found != null && _found.Count >= 3)
+                        items.Add(new MenuItem("Make a recommended layer for " + app.Name + "…", () => Push(RecommendPage(app))));
                     if (_found != null) items.AddRange(_found.Select(row));
                     var answer = WebSearchAnswer(app);
                     if (!asking && answer != null)
@@ -861,7 +874,7 @@ namespace PedalShortcuts
                 var token = _claudeCancel.Token;
                 var settings = _claude();
                 page.Status = (force ? "" : "Only " + (_found == null ? 0 : _found.Count) + " found in " + app.Name + "'s own menus, so ")
-                            + "Asking Claude to search the web for " + app.Name + " shortcuts… (usually 20–60 s, RS-31N left cancels)";
+                            + "Asking Claude to search the web for " + app.Name + " shortcuts… (usually 30–90 s, RS-31N left cancels)";
                 page.Refresh();
                 var timer = new System.Windows.Forms.Timer { Interval = 1000 };
                 timer.Tick += delegate
@@ -914,7 +927,7 @@ namespace PedalShortcuts
                             {
                                 asking = true;
                                 page.Status = "Only " + fromApp.Count + " found in " + app.Name + "'s own menus. Ask Claude to search the web for more? "
-                                            + "(20–60 s. Your answer is remembered for " + app.Name + ".)";
+                                            + "(30–90 s. Your answer is remembered for " + app.Name + ".)";
                                 page.Index = 0; page.Refresh(); _win.Invalidate();
                             }
                             else page.Status += " Web search is off for " + app.Name + ".";
@@ -924,6 +937,86 @@ namespace PedalShortcuts
             }
             else page.Status = _found.Count + " shortcuts found earlier. Pick one to put it on a pedal.";
             return page;
+        }
+
+        // ---------------- recommended layer: Claude picks one found shortcut per pedal; the user reviews before anything is saved
+
+        MenuPage RecommendPage(AppInfo app)
+        {
+            MenuPage page = null;
+            ShortcutFinder.Recommendation rec = null;
+            bool thinking = true;
+            var cts = new CancellationTokenSource();
+            var list = _found.ToList();
+            var current = AssignablePedals.ToDictionary(vk => vk, vk => ConfigDoc.Describe(_doc.GetAction(Layer, vk)));   // read on the UI thread
+            page = new MenuPage
+            {
+                Title = () => "Recommended layer for " + app.Name,
+                Status = "Asking Claude to pick the best of the " + list.Count + " shortcuts for your pedals… (usually under 20 s, RS-31N left cancels)",
+                NoBackRow = true,
+                Build = () =>
+                {
+                    var items = new List<MenuItem>();
+                    if (thinking || rec == null) { items.Add(new MenuItem("Cancel", GoBack)); return items; }
+                    items.Add(new MenuItem("Create layer \"" + _doc.UniqueLayerName(app.Name) + "\" with these", () => CreateRecommendedLayer(app, rec))
+                              { Enabled = rec.Pedals.Count > 0 });
+                    foreach (int vk in AssignablePedals)
+                    {
+                        int v = vk;
+                        FoundShortcut f;
+                        rec.Pedals.TryGetValue(v, out f);
+                        items.Add(new MenuItem(KeyNames.PedalName(v), () => Push(ChangeRecommendedPage(rec, v, list)))
+                                  { Detail = f == null ? "(empty)" : f.Name + "  " + f.Keys });
+                    }
+                    items.Add(new MenuItem("Cancel (create nothing)", GoBack));
+                    return items;
+                },
+                OnLeave = () => cts.Cancel(),
+            };
+            var settings = _claude();
+            new Thread(() =>
+            {
+                string error;
+                var r = ShortcutFinder.Recommend(app, list, vk => current[vk], settings, cts.Token, out error);
+                _win.BeginInvoke(new Action(() =>
+                {
+                    thinking = false;
+                    if (cts.IsCancellationRequested) return;
+                    if (r == null) { page.Status = "Could not get a recommendation: " + error; _log("recommend failed: " + error); }
+                    else
+                    {
+                        rec = r;
+                        page.Status = (r.Reason.Length > 0 ? r.Reason + "  " : "") + "Select a pedal to change it. Nothing is saved until you create the layer.";
+                        _log("recommended " + r.Pedals.Count + " pedals for " + app.Exe);
+                    }
+                    page.Index = 0; page.Refresh(); _win.Invalidate();
+                }));
+            }) { IsBackground = true }.Start();
+            return page;
+        }
+
+        MenuPage ChangeRecommendedPage(ShortcutFinder.Recommendation rec, int vk, List<FoundShortcut> list)
+        {
+            var page = Simple(KeyNames.PedalName(vk) + " in the new layer", () =>
+            {
+                var items = new List<MenuItem> { new MenuItem("Leave this pedal empty", () => { rec.Pedals.Remove(vk); GoBack(); }) };
+                items.AddRange(list.Where(f => ConfigDoc.RiskNote(f.Keys) == null)
+                                   .Select(f => new MenuItem(f.Name, () => { rec.Pedals[vk] = f; GoBack(); }) { Detail = f.Keys }));
+                return items;
+            });
+            page.Status = "Pick what this pedal should do. Shortcuts that close, quit, lock or delete aren't offered here.";
+            return page;
+        }
+
+        void CreateRecommendedLayer(AppInfo app, ShortcutFinder.Recommendation rec)
+        {
+            string unique = _doc.UniqueLayerName(app.Name);
+            int index = _doc.AddLayer(unique, Layer);
+            foreach (var kv in rec.Pedals)
+                _doc.SetAction(index, kv.Key, ConfigDoc.MakeKeys(kv.Value.Keys, ConfigDoc.DefaultModeFor(kv.Value.Keys)));
+            Save(index, "Added layer " + (index + 1) + ": " + unique + " (recommended)");
+            PopTo(_stack[0]);
+            Push(LayerPage());
         }
 
         // Choose which pedal gets a found shortcut. A normal list (move, then select), so pressing a pedal

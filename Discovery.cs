@@ -1,6 +1,6 @@
 // Finds keyboard shortcuts for the app in front:
 //  1. from the app itself (classic Win32 menus and UI Automation "accelerator key" properties) - exact, offline;
-//  2. from Claude (Claude Code CLI in WSL, web search only) - suggestions, used when the app lists few.
+//  2. from Claude (Claude Code CLI in WSL, web search and page reading only) - suggestions, used when the app lists few.
 // Results are cached per .exe in shortcuts-cache.json so repeat lookups cost nothing.
 using System;
 using System.Collections;
@@ -129,7 +129,9 @@ namespace PedalShortcuts
 
         public class ClaudeSettings { public string Distro, User, Command, Model; }
 
-        // Runs the Claude Code CLI in WSL with only the WebSearch tool. Sends the app's friendly name and .exe name
+        // Runs the Claude Code CLI in WSL with only the WebSearch and WebFetch tools. Page reading lets it copy the list from
+        // the official help page; search snippets alone gave niche apps only a handful of shortcuts (tested 2026-11-08:
+        // WavePad 3-8 -> 87, Express Dictate 0-9 -> 21, about 15-35 s slower). Sends the app's friendly name and .exe name
         // (never the window title, which can contain document or email names). Returns null and sets error on failure.
         public static List<FoundShortcut> FromClaude(AppInfo app, ClaudeSettings s, CancellationToken cancel, out string error)
         {
@@ -139,33 +141,13 @@ namespace PedalShortcuts
                 "Reply with ONLY a JSON array (no prose, no code fence) of at most 60 objects like {\"name\": \"Save file\", \"keys\": \"Ctrl+S\"}. " +
                 "Pick the most useful shortcuts for everyday use. Use only single key combinations (no sequences like Ctrl+K Ctrl+C). " +
                 "Key names: Ctrl, Shift, Alt, Win, A-Z, 0-9, F1-F24, Enter, Backspace, Tab, Space, Esc, Up, Down, Left, Right, Home, End, " +
-                "PgUp, PgDn, Delete, Insert, and the symbols - = [ ] ; ' , . / \\ `. Keep each name under 40 characters.";
-            var psi = new ProcessStartInfo
-            {
-                FileName = "wsl.exe",
-                Arguments = "-d " + s.Distro + " -u " + s.User + " --cd ~ -- " + s.Command +
-                            " -p --output-format json --model " + s.Model +
-                            " --tools WebSearch --allowedTools WebSearch --strict-mcp-config --no-session-persistence --setting-sources user",
-                UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8,
-            };
-            Process p;
-            try { p = Process.Start(psi); }
-            catch (Exception ex) { error = "Could not start WSL: " + ex.Message; return null; }
-            using (p)
-            using (cancel.Register(() => { try { p.Kill(); } catch { } }))
-            {
-                p.StandardInput.Write(prompt);
-                p.StandardInput.Close();
-                var stdout = p.StandardOutput.ReadToEndAsync();
-                var stderr = p.StandardError.ReadToEndAsync();
-                if (!p.WaitForExit(150000)) { try { p.Kill(); } catch { } error = "Claude took too long (over 2.5 minutes)."; return null; }
-                if (cancel.IsCancellationRequested) { error = "Cancelled."; return null; }
-                if (p.ExitCode != 0) { error = "Claude failed (exit " + p.ExitCode + "): " + First(stderr.Result + stdout.Result, 200); return null; }
-                try { return ParseClaude(stdout.Result); }
-                catch (Exception ex) { error = "Could not read Claude's answer: " + ex.Message; return null; }
-            }
+                "PgUp, PgDn, Delete, Insert, and the symbols - = [ ] ; ' , . / \\ `. Keep each name under 40 characters. " +
+                "Prefer the official help page or manual for the current version: search, then open (WebFetch) the best page " +
+                "and copy shortcuts from it. Do not guess shortcuts you did not see on a page.";
+            string raw = RunClaude(prompt, "WebSearch,WebFetch", s, cancel, 150000, out error);
+            if (raw == null) return null;
+            try { return ParseClaude(raw); }
+            catch (Exception ex) { error = "Could not read Claude's answer: " + ex.Message; return null; }
         }
 
         // Claude's text is treated purely as data: only name/keys pairs that parse as real key combinations are kept.
@@ -186,6 +168,107 @@ namespace PedalShortcuts
                 Add(found, Convert.ToString(d["name"]), Convert.ToString(d["keys"]), "Claude");
             }
             return Dedupe(found);
+        }
+
+        // Runs the Claude Code CLI in WSL with exactly the given built-in tools ("" = no tools at all). Returns the CLI's
+        // JSON output, or null with error set.
+        static string RunClaude(string prompt, string tools, ClaudeSettings s, CancellationToken cancel, int timeoutMs, out string error)
+        {
+            error = null;
+            var psi = new ProcessStartInfo
+            {
+                FileName = "wsl.exe",
+                Arguments = "-d " + s.Distro + " -u " + s.User + " --cd ~ -- " + s.Command +
+                            " -p --output-format json --model " + s.Model +
+                            " --tools \"" + tools + "\"" + (tools.Length > 0 ? " --allowedTools " + tools : "") +
+                            " --strict-mcp-config --no-session-persistence --setting-sources user",
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+            };
+            Process p;
+            try { p = Process.Start(psi); }
+            catch (Exception ex) { error = "Could not start WSL: " + ex.Message; return null; }
+            using (p)
+            using (cancel.Register(() => { try { p.Kill(); } catch { } }))
+            {
+                p.StandardInput.Write(prompt);
+                p.StandardInput.Close();
+                var stdout = p.StandardOutput.ReadToEndAsync();
+                var stderr = p.StandardError.ReadToEndAsync();
+                if (!p.WaitForExit(timeoutMs)) { try { p.Kill(); } catch { } error = "Claude took too long (over " + timeoutMs / 1000 + " s)."; return null; }
+                if (cancel.IsCancellationRequested) { error = "Cancelled."; return null; }
+                if (p.ExitCode != 0) { error = "Claude failed (exit " + p.ExitCode + "): " + First(stderr.Result + stdout.Result, 200); return null; }
+                return stdout.Result;
+            }
+        }
+
+        // ---------------- recommended layer: Claude picks pedal jobs from the shortcuts already found
+
+        // Pedal names used in the prompt and answer, in the same order as their virtual keys.
+        public static readonly string[] PedalSlots = { "rs_middle", "rs_right", "rs_top", "inf_left", "inf_middle", "inf_right" };
+        public static readonly int[] SlotVk = { 0x7D, 0x7E, 0x7F, 0x80, 0x81, 0x82 };
+
+        public class Recommendation
+        {
+            public Dictionary<int, FoundShortcut> Pedals = new Dictionary<int, FoundShortcut>();   // pedal vk -> chosen shortcut
+            public string Reason = "";
+        }
+
+        // No tools (no web): Claude only chooses numbers from the list it is given, so it cannot invent shortcuts.
+        // currentJob(vk) describes what that pedal does on the user's current layer, for consistency.
+        public static Recommendation Recommend(AppInfo app, List<FoundShortcut> found, Func<int, string> currentJob, ClaudeSettings s,
+                                               CancellationToken cancel, out string error)
+        {
+            var list = found.Take(150).ToList();
+            var sb = new StringBuilder();
+            sb.Append("Choose foot-pedal shortcuts for the Windows app \"" + Clean(app.Name) + "\". The user has tendonitis and controls the PC with foot pedals only. ");
+            sb.Append("Pick at most one shortcut for each pedal below, using ONLY numbers from the numbered list. Leave a pedal out if nothing fits. ");
+            sb.Append("Pedals: rs_middle and rs_right (main pedals of a 4-pedal footswitch), rs_top (its small top pedal), ");
+            sb.Append("inf_left, inf_middle and inf_right (a 3-pedal footswitch). ");
+            sb.Append("First decide what this app is mainly used for, then give its own core actions the main pedals: the things done many ");
+            sb.Append("times per session in this kind of app (in an audio editor play/pause and record, in a browser back and next tab, ");
+            sb.Append("in a reader next/previous page). Use the remaining pedals for frequent general actions such as undo and save. ");
+            sb.Append("Avoid one-off actions (options, print, open, about, help). ");
+            sb.Append("Never choose shortcuts that close windows or tabs, quit, lock the computer or delete files. ");
+            sb.Append("For reference, the user's general typing layer is: " + string.Join(", ", SlotVk.Select((vk, i) => PedalSlots[i] + " = " + Clean(currentJob(vk)))) + ". ");
+            sb.Append("This new layer is only used inside this app, so do not copy that layer; only when you pick the same action anyway ");
+            sb.Append("(for example undo), keep it on the same pedal. ");
+            sb.Append("Reply with ONLY JSON, no prose, no code fence: {\"pedals\": {\"rs_middle\": 3, \"rs_right\": 7}, \"reason\": \"one sentence under 140 characters\"}.\n\nList:\n");
+            for (int i = 0; i < list.Count; i++) sb.Append((i + 1) + ". " + Clean(list[i].Name) + " = " + list[i].Keys + "\n");
+            string raw = RunClaude(sb.ToString(), "", s, cancel, 90000, out error);
+            if (raw == null) return null;
+            try { return ParseRecommendation(raw, list); }
+            catch (Exception ex) { error = "Could not read Claude's answer: " + ex.Message; return null; }
+        }
+
+        // Claude's answer is data: only in-range list numbers are used, each at most once, never a risky shortcut.
+        public static Recommendation ParseRecommendation(string cliJson, List<FoundShortcut> list)
+        {
+            var js = new JavaScriptSerializer();
+            var envelope = js.Deserialize<Dictionary<string, object>>(cliJson);
+            string text = envelope.ContainsKey("result") ? envelope["result"] as string : null;
+            if (text == null) throw new FormatException("no result");
+            int a = text.IndexOf('{'), b = text.LastIndexOf('}');
+            if (a < 0 || b <= a) throw new FormatException("no answer in reply");
+            var obj = js.Deserialize<Dictionary<string, object>>(text.Substring(a, b - a + 1));
+            var rec = new Recommendation();
+            var pedals = obj.ContainsKey("pedals") ? obj["pedals"] as Dictionary<string, object> : null;
+            var used = new HashSet<int>();
+            if (pedals != null)
+                for (int i = 0; i < PedalSlots.Length; i++)
+                {
+                    object v;
+                    if (!pedals.TryGetValue(PedalSlots[i], out v) || v == null) continue;
+                    int n;
+                    if (!int.TryParse(Convert.ToString(v), out n) || n < 1 || n > list.Count || !used.Add(n)) continue;
+                    var f = list[n - 1];
+                    if (ConfigDoc.RiskNote(f.Keys) != null) continue;
+                    rec.Pedals[SlotVk[i]] = f;
+                }
+            if (obj.ContainsKey("reason"))
+                rec.Reason = First(new string(Convert.ToString(obj["reason"]).Where(c => !char.IsControl(c)).ToArray()), 160);
+            return rec;
         }
 
         // ---------------- helpers

@@ -172,7 +172,9 @@ namespace PedalShortcuts
         // Remembered answers to "search the web for this app's shortcuts?", by program file (e.g. "claude.exe").
         public Dictionary<string, bool> WebSearch = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         public ShortcutFinder.ClaudeSettings Claude = new ShortcutFinder.ClaudeSettings
-        { Distro = "Ubuntu-Recovered", User = "dusk_peyl", Command = "/home/dusk_peyl/.local/bin/claude", Model = "haiku" };
+        // Pinned to Haiku 5.5 (not the "haiku" alias, which moves to newer models). It is the fastest model;
+        // Claude Code's fast mode only exists for Opus models, so there is no faster setting to add here.
+        { Distro = "Ubuntu-Recovered", User = "dusk_peyl", Command = "/home/dusk_peyl/.local/bin/claude", Model = "claude-haiku-5-5" };
         public List<Layer> Layers = new List<Layer>();
         public HashSet<int> PedalKeys = new HashSet<int>();   // every vk the hook should swallow
 
@@ -998,6 +1000,21 @@ namespace PedalShortcuts
                 doc.SetSetting("webSearch", new Dictionary<string, object> { { "claude.exe", true }, { "notepad.exe", false } }); doc.Save();
                 var c4 = Config.Load(tmp);
                 bool v1, v2;
+                check("web search uses Haiku 5.5 by default", new Config().Claude.Model == "claude-haiku-5-5");
+                // Recommended layer: only in-range list numbers, each once, never a risky shortcut, unknown pedals ignored.
+                var recList = new List<FoundShortcut>
+                {
+                    new FoundShortcut { Name = "Play", Keys = "F9" }, new FoundShortcut { Name = "Record", Keys = "F5" },
+                    new FoundShortcut { Name = "Close", Keys = "Alt+F4" }, new FoundShortcut { Name = "Undo", Keys = "Ctrl+Z" },
+                };
+                string answer = "Sure: {\"pedals\": {\"rs_middle\": 1, \"rs_right\": 2, \"rs_top\": 3, \"inf_left\": 1, \"inf_middle\": 99, " +
+                                "\"bogus\": 4, \"inf_right\": \"4\"}, \"reason\": \"Play and record on the main pedals\"}";
+                var picks = ShortcutFinder.ParseRecommendation(
+                    new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "result", answer } }), recList);
+                check("recommended layer keeps only valid, safe picks  [" + picks.Pedals.Count + "]",
+                      picks.Pedals.Count == 3 && picks.Pedals[0x7D].Keys == "F9" && picks.Pedals[0x7E].Keys == "F5" && picks.Pedals[0x82].Keys == "Ctrl+Z"
+                      && !picks.Pedals.ContainsKey(0x7F) && !picks.Pedals.ContainsKey(0x80) && !picks.Pedals.ContainsKey(0x81)
+                      && picks.Reason == "Play and record on the main pedals");
                 check("web search answers remembered per app (any letter case)",
                       c4.WebSearch.TryGetValue("Claude.EXE", out v1) && v1 && c4.WebSearch.TryGetValue("notepad.exe", out v2) && !v2
                       && !c4.WebSearch.ContainsKey("excel.exe") && new Config().WebSearch.Count == 0);
@@ -1042,6 +1059,33 @@ namespace PedalShortcuts
                 MenuPreview.Render(Path.GetFullPath(arg(1)), arg(2) ?? "found", arg(3), arg(4) == "blend",
                                    arg(5) != null ? double.Parse(arg(5), System.Globalization.CultureInfo.InvariantCulture) : 0.6);
                 return 0;
+            }
+
+            // Diagnostics: PedalShortcuts.exe --search-test "WavePad Sound Editor" wavepad.exe out.txt  (runs one real web search)
+            int st = Array.IndexOf(args, "--search-test");
+            if (st >= 0 && st + 3 < args.Length)
+            {
+                var cfg = File.Exists(config) ? Config.Load(config) : new Config();
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                string error;
+                var found = ShortcutFinder.FromClaude(new AppInfo { Name = args[st + 1], Exe = args[st + 2] }, cfg.Claude, CancellationToken.None, out error);
+                using (var w = new StreamWriter(Path.GetFullPath(args[st + 3])))
+                {
+                    w.WriteLine("model " + cfg.Claude.Model + ", " + (int)sw.Elapsed.TotalSeconds + " s, " + (found == null ? "ERROR " + error : found.Count + " shortcuts"));
+                    if (found != null) foreach (var f in found) w.WriteLine(f.Keys + "\t" + f.Name);
+                    if (found != null && found.Count >= 3)
+                    {
+                        // Also ask for a recommended layer, compared against the config's first layer.
+                        sw.Restart();
+                        var doc = new ConfigDoc(config);
+                        var rec = ShortcutFinder.Recommend(new AppInfo { Name = args[st + 1], Exe = args[st + 2] }, found,
+                                                           vk => ConfigDoc.Describe(doc.GetAction(0, vk)), cfg.Claude, CancellationToken.None, out error);
+                        w.WriteLine();
+                        w.WriteLine("recommended layer, " + (int)sw.Elapsed.TotalSeconds + " s: " + (rec == null ? "ERROR " + error : rec.Reason));
+                        if (rec != null) foreach (var kv in rec.Pedals) w.WriteLine(KeyNames.PedalName(kv.Key) + " -> " + kv.Value.Name + "  " + kv.Value.Keys);
+                    }
+                }
+                return found == null ? 1 : 0;
             }
 
             if (args.Contains("--selftest"))
