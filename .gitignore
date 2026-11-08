@@ -6,3 +6,5 @@ captures/
 selftest.txt
 pedal-shortcuts.log
 shortcuts-cache.json
+# Unused library photo candidates (large, third-party) - kept locally only
+promo/candidates/

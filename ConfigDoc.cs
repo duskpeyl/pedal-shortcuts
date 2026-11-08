@@ -29,6 +29,10 @@ namespace PedalShortcuts
             return (Dictionary<string, object>)l["pedals"];
         }
 
+        // Top-level settings such as "menuBackground". Null removes the setting (the app default applies).
+        public object GetSetting(string key) { object v; return _root.TryGetValue(key, out v) ? v : null; }
+        public void SetSetting(string key, object value) { if (value == null) _root.Remove(key); else _root[key] = value; }
+
         public int LayerCount { get { return LayerList.Count; } }
         public string LayerName(int i) { return (string)LayerAt(i)["name"]; }
         public List<string> LayerNames() { return Enumerable.Range(0, LayerCount).Select(LayerName).ToList(); }

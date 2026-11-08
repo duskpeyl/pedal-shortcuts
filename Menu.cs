@@ -39,11 +39,129 @@ namespace PedalShortcuts
         }
     }
 
+    // ------------------------------------------------------------------ "blend" style colours
+    // Colours picked from the background photo, so the menu card looks like part of the picture.
+    // Every pair the menu draws is pushed until it reaches at least 4.5:1 contrast (the WCAG reading level).
+
+    class BlendPalette
+    {
+        public Color Panel, Ink, Dim, Sel, Accent;
+
+        public static BlendPalette From(Bitmap bmp)
+        {
+            // Colours are chosen by how much of the photo they cover: rich mid-tones are grouped into 30° hue bands,
+            // the band with the most weight becomes the highlight (e.g. a blue carpet), golds/oranges become the accent.
+            double r = 0, g = 0, b = 0; int n = 0;
+            var band = new double[12, 4];   // weight, r, g, b per hue band
+            for (int sx = 0; sx < 40; sx++)
+                for (int sy = 0; sy < 30; sy++)
+                {
+                    var c = bmp.GetPixel(sx * (bmp.Width - 1) / 39, sy * (bmp.Height - 1) / 29);
+                    r += c.R; g += c.G; b += c.B; n++;
+                    double wgt = c.GetSaturation() * Math.Max(0, 1 - Math.Abs(c.GetBrightness() - 0.42) * 1.6);   // pale sky and near-black count little
+                    int k = (int)(c.GetHue() / 30) % 12;
+                    band[k, 0] += wgt; band[k, 1] += c.R * wgt; band[k, 2] += c.G * wgt; band[k, 3] += c.B * wgt;
+                }
+            var avg = Color.FromArgb((int)(r / n), (int)(g / n), (int)(b / n));
+            Func<int, Color> bandColor = k => band[k, 0] <= 0 ? Color.Empty
+                : Color.FromArgb((int)(band[k, 1] / band[k, 0]), (int)(band[k, 2] / band[k, 0]), (int)(band[k, 3] / band[k, 0]));
+            int bestV = -1, bestW = -1;
+            for (int k = 0; k < 12; k++)
+            {
+                bool isWarm = k == 1 || k == 2;   // 30°–90°: golds and oranges
+                if (isWarm) { if (bestW < 0 || band[k, 0] > band[bestW, 0]) bestW = k; }
+                else if (bestV < 0 || band[k, 0] > band[bestV, 0]) bestV = k;
+            }
+            Color vivid = band[bestV, 0] > 0.5 ? bandColor(bestV) : Color.FromArgb(40, 60, 140);
+            Color warm = band[bestW, 0] > 0.5 ? bandColor(bestW) : Color.FromArgb(150, 105, 20);
+            var p = new BlendPalette();
+            p.Panel = Mix(Mix(avg, warm, 0.5), Color.White, 0.84);          // cream, tinted by the photo
+            var seen = Mix(p.Panel, avg, 1 - PanelAlpha / 255.0);            // what the card looks like with the photo showing through
+            p.Ink = Readable(Mix(vivid, Color.Black, 0.55), seen);          // deep version of the photo's main colour
+            p.Dim = Readable(Mix(p.Ink, p.Panel, 0.35), seen);
+            p.Sel = Readable(vivid, Color.White);
+            p.Accent = Readable(warm, seen);
+            p.Seen = seen;
+            return p;
+        }
+
+        public const int PanelAlpha = 218;
+        public Color Seen;
+
+        public static Color Mix(Color a, Color b, double t)
+        {
+            return Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
+        }
+
+        // Darkens c until it reads on the given (light) background.
+        static Color Readable(Color c, Color on)
+        {
+            for (int i = 0; i < 40 && Contrast(c, on) < 4.5; i++) c = Mix(c, Color.Black, 0.12);
+            return c;
+        }
+
+        public static double Contrast(Color a, Color b)
+        {
+            double la = Lum(a), lb = Lum(b);
+            return (Math.Max(la, lb) + 0.05) / (Math.Min(la, lb) + 0.05);
+        }
+
+        static double Lum(Color c)
+        {
+            Func<int, double> ch = v => { double s = v / 255.0; return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4); };
+            return 0.2126 * ch(c.R) + 0.7152 * ch(c.G) + 0.0722 * ch(c.B);
+        }
+    }
+
+    // ------------------------------------------------------------------ preview (for promo images and checks)
+    //   PedalShortcuts.exe --menu-preview out.png [found|assign] [photo.jpg] [dark|blend] [dim]
+
+    static class MenuPreview
+    {
+        public static void Render(string outPng, string page, string photo, bool blend, double dim)
+        {
+            using (var win = new MenuWindow())
+            {
+                win.ClientSize = new Size(960, 765);
+                win.PreviewCrumb = "Layer 1: Typing    ·    App in front: Claude";
+                Func<string, string, MenuItem> S = (t, k) => new MenuItem(t, null) { Detail = k };
+                if (page == "assign")
+                    win.PreviewPage = new MenuPage
+                    {
+                        Title = () => "Open settings  (Ctrl+,)", Status = "Press the pedal you want this on, for layer 1: Typing.",
+                        OnPedal = p => { }, Hint = "Press any pedal except the left one to put the shortcut there.   Left = cancel.",
+                        Items = new List<MenuItem> { S("RS-31N middle", "Ctrl+C"), S("RS-31N right", "Ctrl+V"), S("RS-31N top", "Enter"),
+                                                     S("Infinity left", "Backspace"), S("Infinity middle", "Ctrl+Z"), S("Infinity right", "(empty)") }
+                    };
+                else
+                    win.PreviewPage = new MenuPage
+                    {
+                        Title = () => "Shortcuts for Claude", Status = "Found 7 shortcuts with Claude (suggestions: check they work in your version). Total 7.",
+                        Items = new List<MenuItem> { new MenuItem("Search again with Claude", null), S("Open settings  ·  Claude", "Ctrl+,"),
+                                                     S("New chat  ·  Claude", "Ctrl+Shift+O"), S("Send message  ·  Claude", "Enter"),
+                                                     S("New line in message  ·  Claude", "Shift+Enter"), S("Minimize window  ·  Claude", "Ctrl+M"),
+                                                     S("Close window  ·  Claude", "Ctrl+W"), S("Quit app  ·  Claude", "Alt+F4") }
+                    };
+                win.SetBackground(photo, dim, blend);
+                using (var bmp = new Bitmap(win.ClientSize.Width, win.ClientSize.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                {
+                    using (var g = Graphics.FromImage(bmp))
+                    {
+                        g.Clear(win.BackColor);
+                        win.PaintInto(g);
+                    }
+                    bmp.Save(outPng, System.Drawing.Imaging.ImageFormat.Png);
+                }
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ window
 
     class MenuWindow : Form
     {
         public MenuController Controller;
+        public MenuPage PreviewPage; public string PreviewCrumb;   // --menu-preview draws these instead of the live menu
         readonly Font _title = new Font("Segoe UI", 20f, FontStyle.Bold);
         readonly Font _item = new Font("Segoe UI", 18f);
         readonly Font _small = new Font("Segoe UI", 13f);
@@ -63,30 +181,122 @@ namespace PedalShortcuts
             get { var cp = base.CreateParams; cp.ExStyle |= 0x08000000 | 0x00000080 | 0x00000008; return cp; }
         }
 
+        string _bgPath; double _bgDim; bool _bgBlend; Bitmap _bgCache;
+        BlendPalette _pal;   // set when the "blend" style is on and a photo is showing
+
+        // Photo behind the menu, darkened so the text stays readable. Pre-rendered at window size so painting stays fast.
+        // blend = draw the menu on a light card coloured from the photo, instead of white text on a darkened photo.
+        public void SetBackground(string path, double dim, bool blend)
+        {
+            if (path == _bgPath && Math.Abs(dim - _bgDim) < 0.001 && blend == _bgBlend && _bgCache != null && _bgCache.Size == ClientSize) return;
+            _bgPath = path; _bgDim = dim; _bgBlend = blend; _pal = null;
+            if (_bgCache != null) { _bgCache.Dispose(); _bgCache = null; }
+            if (string.IsNullOrEmpty(path) || !System.IO.File.Exists(path) || ClientSize.Width <= 0) { Invalidate(); return; }
+            try
+            {
+                using (var src = Image.FromFile(path))
+                {
+                    var bmp = new Bitmap(ClientSize.Width, ClientSize.Height);
+                    using (var g = Graphics.FromImage(bmp))
+                    {
+                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                        double scale = Math.Max((double)bmp.Width / src.Width, (double)bmp.Height / src.Height);   // cover
+                        int w = (int)Math.Ceiling(src.Width * scale), h = (int)Math.Ceiling(src.Height * scale);
+                        g.DrawImage(src, (bmp.Width - w) / 2, (bmp.Height - h) / 2, w, h);
+                        if (blend)
+                        {
+                            // Keep the photo vivid; "darker" only adds a light veil. The card itself carries the text.
+                            _pal = BlendPalette.From(bmp);
+                            using (var veil = new SolidBrush(Color.FromArgb((int)(255 * 0.35 * dim), Bg))) g.FillRectangle(veil, 0, 0, bmp.Width, bmp.Height);
+                            _bgCache = bmp;
+                            Invalidate();
+                            return;
+                        }
+                        // Bright photos get extra darkening so white and grey text stay readable.
+                        double lum = 0; int n = 0;
+                        for (int sx = 0; sx < 40; sx++)
+                            for (int sy = 0; sy < 30; sy++)
+                            {
+                                var c = bmp.GetPixel(sx * (bmp.Width - 1) / 39, sy * (bmp.Height - 1) / 29);
+                                lum += (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255; n++;
+                            }
+                        lum /= n;
+                        double alpha = Math.Max(0.3, Math.Min(0.95, dim + 0.4 * (lum - 0.45)));
+                        using (var shade = new SolidBrush(Color.FromArgb((int)(255 * alpha), Bg))) g.FillRectangle(shade, 0, 0, bmp.Width, bmp.Height);
+                    }
+                    _bgCache = bmp;
+                }
+            }
+            catch { _bgCache = null; }
+            Invalidate();
+        }
+
         public void Place()
         {
             var area = Screen.PrimaryScreen.WorkingArea;
             Width = Math.Min(area.Width - 40, Math.Max(900, area.Width / 2));
             Height = Math.Min(area.Height - 40, Math.Max(640, area.Height * 3 / 4));
             Left = area.Left + (area.Width - Width) / 2; Top = area.Top + (area.Height - Height) / 2;
+            if (_bgPath != null) { var p = _bgPath; _bgPath = null; SetBackground(p, _bgDim, _bgBlend); }
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        // Colours for the current style: dark (default), dark over a photo, or blended from the photo.
+        Color FgC { get { return _pal != null ? _pal.Ink : Fg; } }
+        Color DimC { get { return _pal != null ? _pal.Dim : _bgCache != null ? Color.FromArgb(214, 214, 222) : Dim; } }
+        Color AccentC { get { return _pal != null ? _pal.Accent : Accent; } }
+        Font TitleFont { get { return _pal != null ? _serifTitle : _title; } }
+        readonly Font _serifTitle = new Font("Palatino Linotype", 22f, FontStyle.Bold);
+
+        static System.Drawing.Drawing2D.GraphicsPath Rounded(Rectangle r, int radius)
         {
-            var g = e.Graphics;
+            var p = new System.Drawing.Drawing2D.GraphicsPath(); int d = radius * 2;
+            p.AddArc(r.Left, r.Top, d, d, 180, 90); p.AddArc(r.Right - d, r.Top, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure(); return p;
+        }
+
+        // On a dark-style photo, text gets a soft dark shadow so it stays readable over light areas.
+        void DrawLabel(Graphics g, string text, Font font, Rectangle r, Color color, TextFormatFlags flags)
+        {
+            if (_bgCache != null && _pal == null)
+            {
+                var r2 = r; r2.Offset(2, 2);
+                TextRenderer.DrawText(g, text, font, r2, Color.FromArgb(10, 10, 14), flags);
+            }
+            TextRenderer.DrawText(g, text, font, r, color, flags);
+        }
+
+        protected override void OnPaint(PaintEventArgs e) { PaintInto(e.Graphics); }
+
+        public void PaintInto(Graphics g)
+        {
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-            var page = Controller == null ? null : Controller.Top;
+            var page = PreviewPage ?? (Controller == null ? null : Controller.Top);
             if (page == null) return;
-            int pad = 28, y = pad, w = ClientSize.Width - pad * 2;
+            if (_bgCache != null) g.DrawImageUnscaled(_bgCache, 0, 0);
+            // Blend style: a frosted card in the photo's own colours, inset so the photo frames it.
+            int inset = _pal != null ? 22 : 0;
+            if (_pal != null)
+            {
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                var card = new Rectangle(inset, inset, ClientSize.Width - inset * 2 - 1, ClientSize.Height - inset * 2 - 1);
+                using (var path = Rounded(card, 20))
+                {
+                    using (var b = new SolidBrush(Color.FromArgb(BlendPalette.PanelAlpha, _pal.Panel))) g.FillPath(b, path);
+                    using (var pen = new Pen(Color.FromArgb(170, _pal.Accent), 2f)) g.DrawPath(pen, path);
+                }
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
+            }
+            int pad = 28 + inset, y = pad, w = ClientSize.Width - pad * 2, bottom = ClientSize.Height - inset;
             var flags = TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
 
-            TextRenderer.DrawText(g, Controller.Breadcrumb(), _small, new Rectangle(pad, y, w, 30), Dim, flags);
+            DrawLabel(g, PreviewCrumb ?? Controller.Breadcrumb(), _small, new Rectangle(pad, y, w, 30), DimC, flags);
             y += 30;
-            TextRenderer.DrawText(g, page.Title(), _title, new Rectangle(pad, y, w, 46), Fg, flags);
+            DrawLabel(g, page.Title(), TitleFont, new Rectangle(pad, y, w, 46), FgC, flags);
             y += 50;
             if (!string.IsNullOrEmpty(page.Status))
             {
-                TextRenderer.DrawText(g, page.Status, _small, new Rectangle(pad, y, w, 56), Accent,
+                DrawLabel(g, page.Status, _small, new Rectangle(pad, y, w, 56), AccentC,
                                       TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
                 y += 58;
             }
@@ -94,7 +304,7 @@ namespace PedalShortcuts
 
             string footer = page.Hint ?? "RS-31N:   middle ▼    top ▲    right = select    left = back\nInfinity:   left ▲    middle = select    right ▼";
             int footerH = TextRenderer.MeasureText(footer, _small, new Size(w, 0), TextFormatFlags.WordBreak).Height + 24, rowH = 48;
-            int rows = Math.Max(1, (ClientSize.Height - y - footerH - pad) / rowH);
+            int rows = Math.Max(1, (bottom - y - footerH - 28) / rowH);
             if (page.Index < page.Scroll) page.Scroll = page.Index;
             if (page.Index >= page.Scroll + rows) page.Scroll = page.Index - rows + 1;
 
@@ -103,20 +313,27 @@ namespace PedalShortcuts
                 var it = page.Items[i];
                 var r = new Rectangle(pad - 10, y, w + 20, rowH - 4);
                 bool selected = i == page.Index && page.OnPedal == null;
-                if (selected) using (var b = new SolidBrush(Sel)) g.FillRectangle(b, r);
-                var color = !it.Enabled ? Dim : Fg;
+                if (selected && _pal != null)
+                {
+                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                    using (var path = Rounded(r, 10)) using (var b = new SolidBrush(_pal.Sel)) g.FillPath(b, path);
+                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
+                }
+                else if (selected) using (var b = new SolidBrush(_bgCache != null ? Color.FromArgb(215, Sel) : Sel)) g.FillRectangle(b, r);
+                Color rowFg = selected && _pal != null ? Color.White : FgC;
+                var color = !it.Enabled ? DimC : rowFg;
                 int detailW = string.IsNullOrEmpty(it.Detail) ? 0 : Math.Min(w / 2, TextRenderer.MeasureText(it.Detail, _item).Width + 10);
-                TextRenderer.DrawText(g, it.Text, _item, new Rectangle(pad, y + 4, w - detailW - 10, rowH - 8), color, flags);
+                DrawLabel(g, it.Text, _item, new Rectangle(pad, y + 4, w - detailW - 10, rowH - 8), color, flags);
                 if (detailW > 0)
-                    TextRenderer.DrawText(g, it.Detail, _item, new Rectangle(pad + w - detailW, y + 4, detailW, rowH - 8),
-                                          selected ? Fg : Dim, flags | TextFormatFlags.Right);
+                    DrawLabel(g, it.Detail, _item, new Rectangle(pad + w - detailW, y + 4, detailW, rowH - 8),
+                                          selected ? rowFg : DimC, flags | TextFormatFlags.Right);
                 y += rowH;
             }
-            if (page.Scroll > 0) TextRenderer.DrawText(g, "▲ more", _small, new Rectangle(pad, y - rows * rowH - 26, w, 24), Dim, flags | TextFormatFlags.Right);
-            if (page.Scroll + rows < page.Items.Count) TextRenderer.DrawText(g, "▼ more (" + (page.Items.Count - page.Scroll - rows) + ")", _small, new Rectangle(pad, y, w, 24), Dim, flags | TextFormatFlags.Right);
+            if (page.Scroll > 0) DrawLabel(g, "▲ more", _small, new Rectangle(pad, y - rows * rowH - 26, w, 24), DimC, flags | TextFormatFlags.Right);
+            if (page.Scroll + rows < page.Items.Count) DrawLabel(g, "▼ more (" + (page.Items.Count - page.Scroll - rows) + ")", _small, new Rectangle(pad, y, w, 24), DimC, flags | TextFormatFlags.Right);
 
-            using (var p = new Pen(Color.FromArgb(60, 60, 70))) g.DrawLine(p, pad, ClientSize.Height - footerH, pad + w, ClientSize.Height - footerH);
-            TextRenderer.DrawText(g, footer, _small, new Rectangle(pad, ClientSize.Height - footerH + 8, w, footerH - 12), page.Hint != null ? Accent : Dim,
+            using (var p = new Pen(_pal != null ? Color.FromArgb(110, _pal.Accent) : Color.FromArgb(60, 60, 70))) g.DrawLine(p, pad, bottom - footerH, pad + w, bottom - footerH);
+            DrawLabel(g, footer, _small, new Rectangle(pad, bottom - footerH + 8, w, footerH - 12), page.Hint != null ? AccentC : DimC,
                                   TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
         }
     }
@@ -170,6 +387,7 @@ namespace PedalShortcuts
             _stack.Clear();
             Push(RootPage());
             _win.Place();
+            ApplyBackground();
             _win.Show();
             _tick.Start();
             _log("menu opened" + (_app != null ? " over " + _app.Exe : ""));
@@ -225,7 +443,7 @@ namespace PedalShortcuts
         // Saves the edited config and reloads it into the engine.
         void Save(int keepLayer, string message)
         {
-            try { _apply(keepLayer); _toast(message); _log("menu: " + message); }
+            try { _apply(keepLayer); ApplyBackground(); _toast(message); _log("menu: " + message); }
             catch (Exception ex) { _toast("Not saved: " + ex.Message); _doc.Reload(); }
             RefreshAll();
         }
@@ -246,6 +464,7 @@ namespace PedalShortcuts
                     items.Add(new MenuItem("Edit this layer", () => Push(LayerPage())) { Detail = _doc.LayerName(Layer) });
                     items.Add(new MenuItem("Add a new layer", () => Push(AddLayerPage())));
                     items.Add(new MenuItem("Go to layer…", () => Push(GoToLayerPage())));
+                    items.Add(new MenuItem("Menu background…", () => Push(BackgroundPage())) { Detail = BackgroundName() });
                     items.Add(new MenuItem("Close menu", Close));
                     return items;
                 }
@@ -369,6 +588,63 @@ namespace PedalShortcuts
                 new MenuItem("Hold left button (drag)", () => set("hold", "Left", "Hold left button")),
                 new MenuItem("Hold right button", () => set("hold", "Right", "Hold right button")),
             });
+        }
+
+        // ---------------- menu background (photos in the "backgrounds" folder next to the config)
+
+        string BackgroundsDir { get { return System.IO.Path.Combine(System.IO.Path.GetDirectoryName(_doc.Path), "backgrounds"); } }
+
+        string BackgroundName()
+        {
+            string f = _engine.Config.MenuBackground;
+            return string.IsNullOrEmpty(f) ? "none" : System.IO.Path.GetFileNameWithoutExtension(f);
+        }
+
+        void ApplyBackground()
+        {
+            var cfg = _engine.Config;
+            string path = string.IsNullOrEmpty(cfg.MenuBackground) ? null : System.IO.Path.Combine(BackgroundsDir, cfg.MenuBackground);
+            _win.SetBackground(path, cfg.MenuBackgroundDim, cfg.MenuStyle == "blend");
+        }
+
+        MenuPage BackgroundPage()
+        {
+            return new MenuPage
+            {
+                Title = () => "Menu background",
+                Status = "Photos come from the \"backgrounds\" folder next to the app.",
+                Build = () =>
+                {
+                    string current = _engine.Config.MenuBackground ?? "";
+                    var items = new List<MenuItem>
+                    {
+                        new MenuItem((current == "" ? "● " : "○ ") + "None (plain dark)", () => SetBackgroundSetting("menuBackground", "", "Menu background off")),
+                    };
+                    var files = System.IO.Directory.Exists(BackgroundsDir)
+                        ? System.IO.Directory.GetFiles(BackgroundsDir).Where(f => new[] { ".jpg", ".jpeg", ".png", ".bmp" }.Contains(System.IO.Path.GetExtension(f).ToLowerInvariant())).OrderBy(f => f).ToList()
+                        : new List<string>();
+                    foreach (var f in files)
+                    {
+                        string name = System.IO.Path.GetFileName(f);
+                        items.Add(new MenuItem((string.Equals(name, current, StringComparison.OrdinalIgnoreCase) ? "● " : "○ ") + System.IO.Path.GetFileNameWithoutExtension(f),
+                                               () => SetBackgroundSetting("menuBackground", name, "Menu background: " + System.IO.Path.GetFileNameWithoutExtension(name))));
+                    }
+                    double dim = _engine.Config.MenuBackgroundDim;
+                    items.Add(new MenuItem("Photo brighter", () => SetBackgroundSetting("menuBackgroundDim", Math.Round(Math.Max(0.3, dim - 0.1), 2), "Photo brighter")) { Detail = "tint " + (int)Math.Round(dim * 100) + "%", Enabled = current != "" });
+                    items.Add(new MenuItem("Photo darker", () => SetBackgroundSetting("menuBackgroundDim", Math.Round(Math.Min(0.9, dim + 0.1), 2), "Photo darker")) { Enabled = current != "" });
+                    bool blend = _engine.Config.MenuStyle == "blend";
+                    items.Add(new MenuItem("Menu style", () => SetBackgroundSetting("menuStyle", blend ? "dark" : "blend",
+                                                                                   blend ? "Menu style: dark" : "Menu style: blend with photo"))
+                              { Detail = blend ? "blend with photo" : "dark", Enabled = current != "" });
+                    return items;
+                }
+            };
+        }
+
+        void SetBackgroundSetting(string key, object value, string message)
+        {
+            _doc.SetSetting(key, value);
+            Save(Layer, message);
         }
 
         // ---------------- shortcut pickers

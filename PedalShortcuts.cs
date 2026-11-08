@@ -166,6 +166,9 @@ namespace PedalShortcuts
         public bool RepeatByDefault = true;
         public int InfinityStateByte = 1;  // byte index of the pedal bitmask in a Windows HID read (byte 0 = report ID)
         public int MenuHoldMs = 1000;      // hold the layer-switch pedal this long to open the pedal menu
+        public string MenuBackground = ""; // photo file name in the "backgrounds" folder, or "" for plain
+        public double MenuBackgroundDim = 0.6;   // 0 = photo at full strength, 0.9 = almost hidden behind the dark tint
+        public string MenuStyle = "dark";        // "dark" = white text on the darkened photo, "blend" = light card coloured from the photo
         public ShortcutFinder.ClaudeSettings Claude = new ShortcutFinder.ClaudeSettings
         { Distro = "Ubuntu-Recovered", User = "dusk_peyl", Command = "/home/dusk_peyl/.local/bin/claude", Model = "haiku" };
         public List<Layer> Layers = new List<Layer>();
@@ -178,6 +181,18 @@ namespace PedalShortcuts
             var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
             var cfg = new Config();
             if (root.ContainsKey("menuHoldMs")) cfg.MenuHoldMs = Math.Max(300, Convert.ToInt32(root["menuHoldMs"]));
+            if (root.ContainsKey("menuBackground"))
+            {
+                cfg.MenuBackground = Convert.ToString(root["menuBackground"]) ?? "";
+                if (cfg.MenuBackground.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || cfg.MenuBackground.Contains(".."))
+                    throw new FormatException("menuBackground must be a file name inside the backgrounds folder");
+            }
+            if (root.ContainsKey("menuBackgroundDim")) cfg.MenuBackgroundDim = Math.Max(0, Math.Min(0.95, Convert.ToDouble(root["menuBackgroundDim"])));
+            if (root.ContainsKey("menuStyle"))
+            {
+                cfg.MenuStyle = (Convert.ToString(root["menuStyle"]) ?? "dark").Trim().ToLowerInvariant();
+                if (cfg.MenuStyle != "dark" && cfg.MenuStyle != "blend") throw new FormatException("menuStyle must be \"dark\" or \"blend\"");
+            }
             var claude = root.ContainsKey("claude") ? root["claude"] as Dictionary<string, object> : null;
             if (claude != null)
             {
@@ -935,6 +950,29 @@ namespace PedalShortcuts
                 doc.DeleteLayer(1); doc.Save();
                 check("menu edit: delete layer", Config.Load(tmp).Layers.Count == 5);
                 check("menu edit: unique names", doc.UniqueLayerName("Typing") == "Typing 2");
+                doc.SetSetting("menuBackground", "library.jpg"); doc.SetSetting("menuBackgroundDim", 0.5); doc.Save();
+                var c3 = Config.Load(tmp);
+                check("menu background setting saved", c3.MenuBackground == "library.jpg" && Math.Abs(c3.MenuBackgroundDim - 0.5) < 1e-9);
+                bool rejected = false;
+                try { Config.Parse("{\"menuBackground\": \"..\\\\secret.jpg\", \"layers\": [{\"name\": \"A\", \"pedals\": {}}]}"); } catch (FormatException) { rejected = true; }
+                check("menu background must stay inside the backgrounds folder", rejected);
+                doc.SetSetting("menuStyle", "blend"); doc.Save();
+                check("menu style setting saved", Config.Load(tmp).MenuStyle == "blend" && new Config().MenuStyle == "dark");
+                bool badStyle = false;
+                try { Config.Parse("{\"menuStyle\": \"neon\", \"layers\": [{\"name\": \"A\", \"pedals\": {}}]}"); } catch (FormatException) { badStyle = true; }
+                check("unknown menu style rejected", badStyle);
+                // Blend colours must stay readable on any photo: white, black, blue, gold, and a two-tone image.
+                var tones = new[] { Color.White, Color.Black, Color.FromArgb(30, 50, 170), Color.FromArgb(230, 190, 90), Color.FromArgb(120, 200, 120) };
+                bool readable = true;
+                foreach (var t in tones)
+                    using (var bmp = new Bitmap(80, 60))
+                    {
+                        using (var gfx = Graphics.FromImage(bmp)) { gfx.Clear(t); gfx.FillRectangle(Brushes.DarkBlue, 0, 40, 80, 20); }
+                        var p = BlendPalette.From(bmp);
+                        readable &= BlendPalette.Contrast(p.Ink, p.Seen) >= 4.5 && BlendPalette.Contrast(p.Dim, p.Seen) >= 4.5
+                                 && BlendPalette.Contrast(Color.White, p.Sel) >= 4.5 && BlendPalette.Contrast(p.Accent, p.Seen) >= 4.5;
+                    }
+                check("blend style colours readable on any photo (contrast 4.5:1)", readable);
             }
             finally { try { File.Delete(tmp); File.Delete(tmp + ".bak"); } catch { } }
             w.WriteLine(failures == 0 ? "ALL PASSED" : failures + " FAILED");
@@ -955,6 +993,16 @@ namespace PedalShortcuts
             string config = Path.Combine(dir, "pedal-shortcuts.json");
             bool acceptInjected = args.Contains("--accept-injected");   // testing only: treat injected F13.. as pedals
             for (int i = 0; i < args.Length - 1; i++) if (args[i] == "--config") config = Path.GetFullPath(args[i + 1]);
+
+            int pv = Array.IndexOf(args, "--menu-preview");
+            if (pv >= 0 && pv + 1 < args.Length)
+            {
+                SetProcessDPIAware();
+                Func<int, string> arg = i => pv + i < args.Length ? args[pv + i] : null;
+                MenuPreview.Render(Path.GetFullPath(arg(1)), arg(2) ?? "found", arg(3), arg(4) == "blend",
+                                   arg(5) != null ? double.Parse(arg(5), System.Globalization.CultureInfo.InvariantCulture) : 0.6);
+                return 0;
+            }
 
             if (args.Contains("--selftest"))
             {

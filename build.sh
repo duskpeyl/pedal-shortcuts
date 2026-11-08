@@ -7,7 +7,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 csc=/mnt/c/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe
 win_local="$(powershell.exe -NoProfile -Command '$env:LOCALAPPDATA' | tr -d '\r')"
 dest="$(wslpath -u "$win_local")/PedalShortcuts"
-mkdir -p "$dest"
+mkdir -p "$dest" "$dest/backgrounds"
 
 # Stop a running copy so the exe can be replaced.
 powershell.exe -NoProfile -Command 'Get-Process PedalShortcuts -ErrorAction SilentlyContinue | Stop-Process; Start-Sleep -Milliseconds 300' >/dev/null
