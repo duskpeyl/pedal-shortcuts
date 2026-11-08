@@ -22,6 +22,7 @@ namespace PedalShortcuts
         public int Pid;
         public string Exe;    // e.g. "notepad++.exe" (cache key)
         public string Name;   // friendly name from the file's version info, e.g. "Notepad++"
+        public string Maker = "", Version = "";   // company and product version from the same version info (may be empty)
 
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
@@ -45,15 +46,17 @@ namespace PedalShortcuts
                 CloseHandle(h);
             }
             if (path == null) return null;
-            string name = null;
+            string name = null, maker = "", version = "";
             try
             {
                 var v = FileVersionInfo.GetVersionInfo(path);
                 name = !string.IsNullOrWhiteSpace(v.FileDescription) ? v.FileDescription : v.ProductName;
+                maker = (v.CompanyName ?? "").Trim();
+                version = (v.ProductVersion ?? "").Trim();
             }
             catch { }
             if (string.IsNullOrWhiteSpace(name)) name = Path.GetFileNameWithoutExtension(path);
-            return new AppInfo { Hwnd = hwnd, Pid = pid, Exe = Path.GetFileName(path).ToLowerInvariant(), Name = name.Trim() };
+            return new AppInfo { Hwnd = hwnd, Pid = pid, Exe = Path.GetFileName(path).ToLowerInvariant(), Name = name.Trim(), Maker = maker, Version = version };
         }
     }
 
@@ -131,13 +134,14 @@ namespace PedalShortcuts
 
         // Runs the Claude Code CLI in WSL with only the WebSearch and WebFetch tools. Page reading lets it copy the list from
         // the official help page; search snippets alone gave niche apps only a handful of shortcuts (tested 2026-11-08:
-        // WavePad 3-8 -> 87, Express Dictate 0-9 -> 21, about 15-35 s slower). Sends the app's friendly name and .exe name
-        // (never the window title, which can contain document or email names). Returns null and sets error on failure.
+        // WavePad 3-8 -> 87, Express Dictate 0-9 -> 21, about 15-35 s slower). Sends the app's friendly name, .exe name,
+        // maker and version (never the window title, which can contain document or email names). Returns null and sets error on failure.
         public static List<FoundShortcut> FromClaude(AppInfo app, ClaudeSettings s, CancellationToken cancel, out string error)
         {
             error = null;
             string prompt =
-                "Search the web for the keyboard shortcuts of the Windows application \"" + Clean(app.Name) + "\" (executable " + Clean(app.Exe) + "). " +
+                "Search the web for the keyboard shortcuts of the Windows application \"" + Clean(app.Name) + "\" (" + AboutApp(app) + "). " +
+                (app.Version.Length > 0 ? "Where shortcuts changed between versions, give the ones for this version. " : "") +
                 "Reply with ONLY a JSON array (no prose, no code fence) of at most 60 objects like {\"name\": \"Save file\", \"keys\": \"Ctrl+S\"}. " +
                 "Pick the most useful shortcuts for everyday use. Use only single key combinations (no sequences like Ctrl+K Ctrl+C). " +
                 "Key names: Ctrl, Shift, Alt, Win, A-Z, 0-9, F1-F24, Enter, Backspace, Tab, Space, Esc, Up, Down, Left, Right, Home, End, " +
@@ -272,6 +276,15 @@ namespace PedalShortcuts
         }
 
         // ---------------- helpers
+
+        // "executable code.exe, made by Microsoft Corporation, version 1.144.1": helps find the right manual for the right version.
+        public static string AboutApp(AppInfo app)
+        {
+            string about = "executable " + Clean(app.Exe);
+            if (!string.IsNullOrWhiteSpace(app.Maker)) about += ", made by " + Clean(First(app.Maker, 60));
+            if (!string.IsNullOrWhiteSpace(app.Version)) about += ", version " + Clean(First(app.Version, 40));
+            return about;
+        }
 
         static void Add(List<FoundShortcut> found, string name, string keys, string source)
         {

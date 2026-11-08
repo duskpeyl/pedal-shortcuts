@@ -152,6 +152,7 @@ namespace PedalShortcuts
             { "Alt+F4", "closes the window in front" },
             { "Ctrl+W", "closes the tab or window in front" },
             { "Ctrl+Shift+W", "closes the whole window in many apps" },
+            { "Ctrl+F4", "closes the document or tab in front" },
             { "Ctrl+Q", "quits the app in many programs" },
             { "Ctrl+Shift+Q", "quits the app in many programs" },
             { "Win+L", "locks the computer" },

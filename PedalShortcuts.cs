@@ -985,7 +985,7 @@ namespace PedalShortcuts
                       new[] { "Down", "Backspace", "Ctrl+Left", "Shift+Right", "VolumeUp", "PgDn" }.All(s => ConfigDoc.DefaultModeFor(s) == ConfigDoc.Mode.Repeat)
                       && ConfigDoc.DefaultModeFor("Alt+Left") == ConfigDoc.Mode.Once);
                 check("risky shortcuts are flagged (Alt+F4, Ctrl+W, Win+L, Shift+Delete) and never repeat",
-                      new[] { "Alt+F4", "Ctrl+W", "Win+L", "Shift+Delete" }.All(s => ConfigDoc.RiskNote(s) != null && ConfigDoc.DefaultModeFor(s) == ConfigDoc.Mode.Once)
+                      new[] { "Alt+F4", "Ctrl+W", "Ctrl+F4", "Win+L", "Shift+Delete" }.All(s => ConfigDoc.RiskNote(s) != null && ConfigDoc.DefaultModeFor(s) == ConfigDoc.Mode.Once)
                       && ConfigDoc.RiskNote("Ctrl+C") == null && ConfigDoc.RiskNote("Delete") == null);
                 // Undo: a snapshot taken before a change puts the file back exactly, deleted layer included.
                 string beforeUndo = doc.Snapshot();
@@ -1001,6 +1001,11 @@ namespace PedalShortcuts
                 var c4 = Config.Load(tmp);
                 bool v1, v2;
                 check("web search uses Haiku 5.5 by default", new Config().Claude.Model == "claude-haiku-5-5");
+                check("web search names the app's maker and version, and copes without them",
+                      ShortcutFinder.AboutApp(new AppInfo { Exe = "code.exe", Maker = "Microsoft Corporation", Version = "1.144.1" })
+                          == "executable code.exe, made by Microsoft Corporation, version 1.144.1"
+                      && ShortcutFinder.AboutApp(new AppInfo { Exe = "talon.exe" }) == "executable talon.exe"
+                      && ShortcutFinder.AboutApp(new AppInfo { Exe = "x.exe", Maker = "Evil\" Co" }) == "executable x.exe, made by Evil Co");
                 // Recommended layer: only in-range list numbers, each once, never a risky shortcut, unknown pedals ignored.
                 var recList = new List<FoundShortcut>
                 {
@@ -1061,14 +1066,17 @@ namespace PedalShortcuts
                 return 0;
             }
 
-            // Diagnostics: PedalShortcuts.exe --search-test "WavePad Sound Editor" wavepad.exe out.txt  (runs one real web search)
+            // Diagnostics: PedalShortcuts.exe --search-test "WavePad Sound Editor" wavepad.exe out.txt ["NCH Software" 11.2]
+            // (runs one real web search plus a recommended layer; maker and version are optional)
             int st = Array.IndexOf(args, "--search-test");
             if (st >= 0 && st + 3 < args.Length)
             {
                 var cfg = File.Exists(config) ? Config.Load(config) : new Config();
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 string error;
-                var found = ShortcutFinder.FromClaude(new AppInfo { Name = args[st + 1], Exe = args[st + 2] }, cfg.Claude, CancellationToken.None, out error);
+                Func<int, string> opt = i => st + i < args.Length && !args[st + i].StartsWith("--") ? args[st + i] : "";
+                var testApp = new AppInfo { Name = args[st + 1], Exe = args[st + 2], Maker = opt(4), Version = opt(5) };
+                var found = ShortcutFinder.FromClaude(testApp, cfg.Claude, CancellationToken.None, out error);
                 using (var w = new StreamWriter(Path.GetFullPath(args[st + 3])))
                 {
                     w.WriteLine("model " + cfg.Claude.Model + ", " + (int)sw.Elapsed.TotalSeconds + " s, " + (found == null ? "ERROR " + error : found.Count + " shortcuts"));
@@ -1078,7 +1086,7 @@ namespace PedalShortcuts
                         // Also ask for a recommended layer, compared against the config's first layer.
                         sw.Restart();
                         var doc = new ConfigDoc(config);
-                        var rec = ShortcutFinder.Recommend(new AppInfo { Name = args[st + 1], Exe = args[st + 2] }, found,
+                        var rec = ShortcutFinder.Recommend(testApp, found,
                                                            vk => ConfigDoc.Describe(doc.GetAction(0, vk)), cfg.Claude, CancellationToken.None, out error);
                         w.WriteLine();
                         w.WriteLine("recommended layer, " + (int)sw.Elapsed.TotalSeconds + " s: " + (rec == null ? "ERROR " + error : rec.Reason));
