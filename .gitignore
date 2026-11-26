@@ -8,3 +8,5 @@ pedal-shortcuts.log
 shortcuts-cache.json
 # Unused library photo candidates (large, third-party) - kept locally only
 promo/candidates/
+# Promo images and photos stay local (not published)
+promo/
