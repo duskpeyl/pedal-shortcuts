@@ -136,7 +136,7 @@ namespace PedalShortcuts
                         Items = new List<MenuItem> { P(0x7D, "Ctrl+C"), P(0x7E, "Ctrl+V"), P(0x7F, "Enter"), P(0x80, "Backspace"),
                                                      P(0x81, "Ctrl+Z"), P(0x82, "(empty)"), new MenuItem("Cancel (change nothing)", null) }
                     };
-                else if (page == "recommend")
+                else if (page == "recommend" && (win.PreviewCrumb = "Layer 1: Typing    ·    App in front: WavePad Sound Editor") != null)
                     win.PreviewPage = new MenuPage
                     {
                         Title = () => "Recommended layer for WavePad",
@@ -146,26 +146,27 @@ namespace PedalShortcuts
                                                      R(0x80, "Rewind  F7"), R(0x81, "Undo  Ctrl+Z"), R(0x82, "Fast forward  F8"),
                                                      S("Cancel (create nothing)", null) }
                     };
-                else if (page == "ask")
+                else if (page == "ask" && (win.PreviewCrumb = "Layer 1: Typing    ·    App in front: Notepad") != null)
                     win.PreviewPage = new MenuPage
                     {
                         Title = () => "Shortcuts for Notepad",
-                        Status = "Only 6 found in Notepad's own menus. Ask Claude to search the web for more? (20–60 s. Your answer is remembered for Notepad.)",
+                        Status = "Only 6 found in Notepad's own menus. Ask Claude to search the web for more? (30–90 s. Your answer is remembered for Notepad.)",
                         Items = new List<MenuItem> { S("Yes, search now (and always for Notepad)", null), S("No, not for Notepad", null),
                                                      S("New tab", "Ctrl+N"), S("Open…", "Ctrl+O"), S("Save", "Ctrl+S"), S("Find", "Ctrl+F"),
                                                      S("Back", null) }
                     };
-                else if (page == "root")
+                else if (page == "root" && (win.PreviewCrumb = "Layer 1: Typing    ·    App in front: Google Chrome") != null)
                     win.PreviewPage = new MenuPage
                     {
                         Title = () => "Pedal menu", IsRoot = true,
                         Status = "A layer is one set of pedal jobs. Tap the RS-31N left pedal to switch to the next layer.",
                         Items = new List<MenuItem> { S("Undo: 4-pedal middle (RS-31N) now does Ctrl+Z  (layer: Typing)", null),
-                                                     S("Find shortcuts for Claude", "7 found earlier"), S("Change what the pedals do", "layer: Typing"),
-                                                     S("Add a new layer", null), S("Switch to another layer…", null), S("Menu background…", "Museum shop"),
+                                                     S("Find shortcuts for Google Chrome", ""), S("Find shortcuts for this tab: 2048", "13 found earlier"),
+                                                     S("Change what the pedals do", "layer: Typing"),
+                                                     S("Add a new layer", null), S("Switch to another layer…", null), S("Menu background…", "none"),
                                                      S("Recent changes…", "1 to undo"), S("Release stuck keys", "if Ctrl or Shift seems held"),
                                                      S("Close menu", null) },
-                        Index = 1
+                        Index = 2
                     };
                 else
                     win.PreviewPage = new MenuPage
@@ -330,9 +331,12 @@ namespace PedalShortcuts
             y += 50;
             if (!string.IsNullOrEmpty(page.Status))
             {
-                DrawLabel(g, page.Status, _small, new Rectangle(pad, y, w, 56), AccentC,
-                                      TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
-                y += 58;
+                // Height from the text itself (at most 3 lines), so a second line is never cut off.
+                int statusH = Math.Min(TextRenderer.MeasureText(g, page.Status, _small, new Size(w, 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height,
+                                       _small.Height * 3 + 6);
+                DrawLabel(g, page.Status, _small, new Rectangle(pad, y, w, statusH), AccentC,
+                                      TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+                y += statusH + 4;
             }
             y += 6;
 
